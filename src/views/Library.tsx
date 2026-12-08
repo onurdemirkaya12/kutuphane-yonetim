@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useDeferredValue, useEffect } from 'react';
+import React, { useState, useMemo, useDeferredValue, useEffect, useCallback, useRef, memo } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import { Plus, BookOpen, Clock, CheckCircle2, ChevronRight, MessageSquarePlus, X, Trash2, Edit3, Save, Search, Download, Wand2, Loader2, Heart, LayoutGrid, List, ArrowUpDown, BookmarkPlus, FolderPlus, Copy, Newspaper, Image as ImageIcon } from 'lucide-react';
@@ -6,6 +6,8 @@ import { useAppContext } from '../context/AppContext';
 import { AddBookModal } from '../components/AddBookModal';
 import { Book } from '../types';
 import { normalizeTr, downloadBlob, toLocalDateStr } from '../lib/utils';
+
+const PAGE_SIZE = 40;
 
 export function Library() {
   const { books, shelves, addShelf, deleteShelf, toggleBookInShelf, updateBookStatus, updateBook, deleteBook, addNote, toggleFavoriteBook, mergeDuplicates } = useAppContext();
@@ -49,11 +51,16 @@ export function Library() {
     [books, selectedBookId]
   );
 
-  const openBook = (book: Book) => {
+  // Kartlara sabit (değişmeyen) fonksiyonlar verilir ki memo'lu kartlar boşuna yeniden çizilmesin
+  const openBook = useCallback((book: Book) => {
     setIsEditing(false);
     setNoteContent('');
     setSelectedBookId(book.id);
-  };
+  }, []);
+
+  const toggleFavoriteRef = useRef(toggleFavoriteBook);
+  toggleFavoriteRef.current = toggleFavoriteBook;
+  const handleToggleFavorite = useCallback((id: string) => toggleFavoriteRef.current(id), []);
 
   const closeBook = () => {
     setIsEditing(false);
@@ -77,22 +84,16 @@ export function Library() {
       .sort((a, b) => a.localeCompare(b, 'tr'));
   }, [books]);
 
-  const statusMap = {
-    'want-to-read': { label: 'Okunacak', icon: Clock, color: 'text-amber-500' },
-    'reading': { label: 'Okunuyor', icon: BookOpen, color: 'text-blue-500' },
-    'completed': { label: 'Bitti', icon: CheckCircle2, color: 'text-emerald-500' }
-  };
-  // Eski/bozuk kayıtlarda durum alanı eksikse sayfa çökmesin
-  const getStatus = (status?: string) =>
-    statusMap[status as keyof typeof statusMap] || statusMap['want-to-read'];
+  // Arama metni kitap listesi değişince bir kez hazırlanır, her tuşta yeniden hesaplanmaz
+  const searchIndex = useMemo(
+    () => new Map(books.map(b => [b.id, normalizeTr(`${b.title} ${b.author} ${b.isbn || ''}`)])),
+    [books]
+  );
 
   const filteredBooks = useMemo(() => {
     const query = normalizeTr(deferredSearchQuery);
     return books.filter(book => {
-      const matchesSearch = !query ||
-        normalizeTr(book.title).includes(query) ||
-        normalizeTr(book.author).includes(query) ||
-        normalizeTr(book.isbn).includes(query);
+      const matchesSearch = !query || (searchIndex.get(book.id) || '').includes(query);
       const matchesStatus = statusFilter === 'all' || book.status === statusFilter;
       const matchesCategory = categoryFilter === 'all' || splitCategories(book.category).includes(categoryFilter);
       const matchesType = typeFilter === 'all' || (book.itemType || 'book') === typeFilter;
@@ -105,7 +106,30 @@ export function Library() {
       if (sortBy === 'rating-desc') return (b.rating || 0) - (a.rating || 0);
       return 0;
     });
-  }, [books, deferredSearchQuery, statusFilter, categoryFilter, typeFilter, sortBy]);
+  }, [books, searchIndex, deferredSearchQuery, statusFilter, categoryFilter, typeFilter, sortBy]);
+
+  // Kitaplar parça parça çizilir: önce PAGE_SIZE kadarı, kaydırdıkça devamı.
+  // 400+ kartı tek seferde çizmek sayfayı saniyelerce donduruyordu.
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const visibleBooks = useMemo(() => filteredBooks.slice(0, visibleCount), [filteredBooks, visibleCount]);
+  const loadMoreRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setVisibleCount(PAGE_SIZE);
+  }, [deferredSearchQuery, statusFilter, categoryFilter, typeFilter, sortBy, viewMode]);
+
+  useEffect(() => {
+    const el = loadMoreRef.current;
+    if (!el) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) setVisibleCount(c => c + PAGE_SIZE);
+      },
+      { rootMargin: '800px 0px' }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [visibleCount, filteredBooks.length, activeTab]);
 
   const exportToCSV = () => {
     // UTF-8 BOM ekliyoruz ki Excel Türkçe karakterleri (ş,ğ,ü vb.) sorunsuz okusun
@@ -390,182 +414,27 @@ export function Library() {
 
       {viewMode === 'grid' ? (
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-6">
-            {filteredBooks.map((book) => {
-              const StatusIcon = getStatus(book.status).icon;
-              const progress = book.pageCount && book.readPages ? Math.round((book.readPages / book.pageCount) * 100) : 0;
-              
-              return (
-                <motion.div
-                  layoutId={`book-${book.id}`}
-                  key={book.id}
-                  initial={{ opacity: 0, scale: 0.9 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  whileHover={{ y: -8 }}
-                  onClick={() => openBook(book)}
-                  className="anti-gravity cursor-pointer group flex flex-col"
-                >
-                  <div className="relative aspect-[2/3] rounded-xl shadow-md overflow-hidden mb-4 bg-stone-200 dark:bg-stone-800">
-                    {book.coverImageUrl ? (
-                      <img 
-                        src={book.coverImageUrl} 
-                        alt={book.title} 
-                        className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
-                        onError={(e) => {
-                          (e.target as HTMLImageElement).style.display = 'none';
-                          (e.target as HTMLImageElement).nextElementSibling?.classList.remove('hidden');
-                        }}
-                      />
-                    ) : null}
-                    <div className={`w-full h-full ${book.coverColor || 'bg-stone-800'} flex items-center justify-center p-4 text-center ${book.coverImageUrl ? 'hidden' : ''}`}>
-                      <span className="font-serif font-medium text-white/50 text-sm">{book.title}</span>
-                    </div>
-                    
-                    {/* Hover Overlay */}
-                    <div className="absolute inset-0 bg-stone-900/60 opacity-0 group-hover:opacity-100 transition-opacity duration-300 flex items-center justify-center backdrop-blur-sm">
-                      <span className="text-white font-medium flex items-center gap-2">
-                        Detaylar <ChevronRight size={16} />
-                      </span>
-                    </div>
-                    
-                    {/* Status Badge */}
-                    <div className="absolute top-2 right-2 bg-white/90 dark:bg-stone-900/90 backdrop-blur p-1.5 rounded-lg shadow-sm">
-                      <StatusIcon size={14} className={getStatus(book.status).color} />
-                    </div>
-
-                    {/* Item Type Badge */}
-                    {book.itemType === 'magazine' && (
-                      <div className="absolute bottom-2 left-2 bg-purple-500/90 text-white backdrop-blur p-1.5 rounded-lg shadow-sm z-10" title="Dergi">
-                        <Newspaper size={14} />
-                      </div>
-                    )}
-                    {book.itemType === 'comic' && (
-                      <div className="absolute bottom-2 left-2 bg-pink-500/90 text-white backdrop-blur p-1.5 rounded-lg shadow-sm z-10" title="Çizgi Roman">
-                        <ImageIcon size={14} />
-                      </div>
-                    )}
-
-                    {/* Favorite Toggle Button */}
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        toggleFavoriteBook(book.id);
-                      }}
-                      className={`absolute top-2 left-2 p-1.5 rounded-lg shadow-sm backdrop-blur transition-all opacity-0 group-hover:opacity-100 ${book.isFavorite ? 'bg-red-500/90 text-white opacity-100' : 'bg-white/90 dark:bg-stone-900/90 text-stone-400 hover:text-red-500'}`}
-                    >
-                      <Heart size={14} className={book.isFavorite ? "fill-current" : ""} />
-                    </button>
-                    
-                    {/* Progress Bar for Reading */}
-                    {book.status === 'reading' && !!book.pageCount && (
-                      <div className="absolute bottom-0 left-0 right-0 h-1.5 bg-black/20">
-                        <div 
-                          className="h-full bg-blue-500"
-                          style={{ width: `${Math.min(100, Math.max(0, progress))}%` }}
-                        />
-                      </div>
-                    )}
-                  </div>
-                  
-                  <h3 className="font-serif font-semibold text-stone-900 dark:text-stone-100 truncate flex items-center gap-2">
-                    <span className="truncate">{book.title}</span>
-                    {book.quantity && book.quantity > 1 && (
-                      <span className="shrink-0 text-xs font-sans font-bold text-amber-600 bg-amber-100 dark:bg-amber-900/30 dark:text-amber-500 px-1.5 py-0.5 rounded-md">
-                        x{book.quantity}
-                      </span>
-                    )}
-                  </h3>
-                  <p className="text-stone-500 dark:text-stone-400 text-sm truncate">{book.author}</p>
-                </motion.div>
-              );
-            })}
+          {visibleBooks.map((book) => (
+            <BookGridCard key={book.id} book={book} onOpen={openBook} onToggleFavorite={handleToggleFavorite} />
+          ))}
         </div>
       ) : (
         <div className="flex flex-col gap-3">
-            {filteredBooks.map((book) => {
-              const StatusIcon = getStatus(book.status).icon;
-              const progress = book.pageCount && book.readPages ? Math.round((book.readPages / book.pageCount) * 100) : 0;
-              
-              return (
-                <motion.div
-                  layoutId={`book-${book.id}`}
-                  key={book.id}
-                  initial={{ opacity: 0, y: 10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  onClick={() => openBook(book)}
-                  className="anti-gravity cursor-pointer group flex items-center gap-4 bg-white dark:bg-[#1A1E29] p-3 rounded-2xl border border-stone-200 dark:border-white/5 hover:border-stone-300 dark:hover:border-white/20 transition-all"
-                >
-                  <div className="w-12 h-16 shrink-0 rounded-lg shadow-sm overflow-hidden bg-stone-200 dark:bg-stone-800 relative">
-                    {book.coverImageUrl ? (
-                      <img 
-                        src={book.coverImageUrl} 
-                        alt={book.title} 
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <div className={`w-full h-full ${book.coverColor || 'bg-stone-800'}`} />
-                    )}
-                  </div>
-                  
-                  <div className="flex-1 min-w-0">
-                    <h3 className="font-serif font-semibold text-stone-900 dark:text-stone-100 truncate flex items-center gap-2">
-                      <span className="truncate">{book.title}</span>
-                      {book.quantity && book.quantity > 1 && (
-                        <span className="shrink-0 text-xs font-sans font-bold text-amber-600 bg-amber-100 dark:bg-amber-900/30 dark:text-amber-500 px-1.5 py-0.5 rounded-md">
-                          x{book.quantity}
-                        </span>
-                      )}
-                    </h3>
-                    <p className="text-stone-500 dark:text-stone-400 text-sm truncate">{book.author}</p>
-                  </div>
-                  
-                  <div className="hidden md:flex flex-col items-start w-32 shrink-0">
-                    <div className="flex items-center gap-1 mb-1 text-xs text-stone-500 dark:text-stone-400">
-                      {book.itemType === 'magazine' ? <><Newspaper size={12} /> Dergi</> : book.itemType === 'comic' ? <><ImageIcon size={12} /> Çizgi Roman</> : <><BookOpen size={12} /> Kitap</>}
-                    </div>
-                    {book.category && (
-                      <span className="inline-block bg-stone-100 dark:bg-white/5 text-stone-600 dark:text-stone-300 px-2.5 py-1 rounded-md text-xs font-medium border border-stone-200 dark:border-white/10 truncate max-w-full">
-                        {book.category}
-                      </span>
-                    )}
-                  </div>
+          {visibleBooks.map((book) => (
+            <BookListRow key={book.id} book={book} onOpen={openBook} onToggleFavorite={handleToggleFavorite} />
+          ))}
+        </div>
+      )}
 
-                  <div className="hidden sm:flex flex-col items-end justify-center w-32 shrink-0 gap-1.5">
-                    <div className="flex items-center gap-1.5 text-xs font-medium text-stone-600 dark:text-stone-400">
-                      <StatusIcon size={14} className={getStatus(book.status).color} />
-                      {getStatus(book.status).label}
-                    </div>
-                    {book.status === 'reading' && !!book.pageCount && (
-                      <div className="w-full flex items-center gap-2">
-                        <div className="flex-1 h-1.5 bg-stone-200 dark:bg-stone-700 rounded-full overflow-hidden">
-                          <div 
-                            className="h-full bg-blue-500 rounded-full"
-                            style={{ width: `${Math.min(100, Math.max(0, progress))}%` }}
-                          />
-                        </div>
-                        <span className="text-[10px] text-stone-500">{progress}%</span>
-                      </div>
-                    )}
-                    {book.status === 'completed' && book.rating && (
-                      <div className="flex items-center gap-1 text-xs text-amber-500 font-medium">
-                        ⭐ {book.rating}/10
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="shrink-0 pl-2">
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        toggleFavoriteBook(book.id);
-                      }}
-                      className={`p-2 rounded-full transition-colors ${book.isFavorite ? 'text-red-500 bg-red-50 dark:bg-red-500/10' : 'text-stone-400 hover:text-red-500 hover:bg-stone-100 dark:hover:bg-white/5'}`}
-                    >
-                      <Heart size={18} className={book.isFavorite ? "fill-current" : ""} />
-                    </button>
-                  </div>
-                </motion.div>
-              );
-            })}
+      {/* Kalan kitaplar kaydırdıkça otomatik yüklenir */}
+      {visibleCount < filteredBooks.length && (
+        <div ref={loadMoreRef} className="py-8 flex justify-center">
+          <button
+            onClick={() => setVisibleCount(c => c + PAGE_SIZE)}
+            className="px-5 py-2.5 rounded-xl text-sm font-medium bg-stone-100 dark:bg-white/5 text-stone-600 dark:text-stone-300 hover:bg-stone-200 dark:hover:bg-white/10 transition-colors"
+          >
+            Daha fazla göster ({filteredBooks.length - visibleCount} kitap kaldı)
+          </button>
         </div>
       )}
 
@@ -677,7 +546,7 @@ export function Library() {
                       >
                         <div className="aspect-[2/3] rounded-xl shadow-md overflow-hidden mb-3 bg-stone-200 dark:bg-stone-800 relative">
                           {book.coverImageUrl ? (
-                            <img src={book.coverImageUrl} alt={book.title} className="w-full h-full object-cover transition-transform group-hover:scale-105" />
+                            <img src={book.coverImageUrl} alt={book.title} loading="lazy" decoding="async" className="w-full h-full object-cover transition-transform group-hover:scale-105" />
                           ) : (
                             <div className={`w-full h-full ${book.coverColor || 'bg-stone-800'}`} />
                           )}
@@ -716,7 +585,10 @@ export function Library() {
             />
             <div className="fixed inset-0 pointer-events-none z-50 flex items-center justify-center p-4">
               <motion.div
-                layoutId={`book-${selectedBook.id}`}
+                initial={{ opacity: 0, scale: 0.96, y: 12 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.96, y: 12 }}
+                transition={{ duration: 0.18, ease: "easeOut" }}
                 className="pointer-events-auto w-full max-w-3xl max-h-[90dvh] overflow-y-auto bg-white dark:bg-[#1A1E29] rounded-3xl shadow-2xl flex flex-col md:flex-row border border-stone-200 dark:border-white/10"
               >
                 <div className="w-full md:w-1/3 bg-stone-100 dark:bg-[#0B0C10] p-8 flex flex-col items-center justify-center border-r border-stone-200 dark:border-white/5 relative">
@@ -1105,3 +977,190 @@ export function Library() {
     </div>
   );
 }
+
+// ---- Kitap kartları ----
+// Ayrı ve memo'lu bileşenler: arama yazarken, pencere açılıp kapanırken veya
+// başka bir kitap değişince yalnızca değişen kart yeniden çizilir.
+// Kartlarda animasyon kütüphanesi (layoutId/initial/whileHover) kullanılmıyor;
+// 400+ kartın her birini izlemek sayfayı donduruyordu. Hover efekti CSS ile.
+
+const STATUS_MAP = {
+  'want-to-read': { label: 'Okunacak', icon: Clock, color: 'text-amber-500' },
+  'reading': { label: 'Okunuyor', icon: BookOpen, color: 'text-blue-500' },
+  'completed': { label: 'Bitti', icon: CheckCircle2, color: 'text-emerald-500' }
+};
+const getStatusInfo = (status?: string) =>
+  STATUS_MAP[status as keyof typeof STATUS_MAP] || STATUS_MAP['want-to-read'];
+
+interface BookCardProps {
+  book: Book;
+  onOpen: (book: Book) => void;
+  onToggleFavorite: (id: string) => void;
+}
+
+const progressOf = (book: Book) =>
+  book.pageCount && book.readPages ? Math.min(100, Math.max(0, Math.round((book.readPages / book.pageCount) * 100))) : 0;
+
+const BookGridCard = memo(function BookGridCard({ book, onOpen, onToggleFavorite }: BookCardProps) {
+  const status = getStatusInfo(book.status);
+  const StatusIcon = status.icon;
+  const [imgFailed, setImgFailed] = useState(false);
+  const showImg = !!book.coverImageUrl && !imgFailed;
+
+  return (
+    <div onClick={() => onOpen(book)} className="anti-gravity cursor-pointer group flex flex-col">
+      <div className="relative aspect-[2/3] rounded-xl shadow-md overflow-hidden mb-4 bg-stone-200 dark:bg-stone-800">
+        {showImg ? (
+          <img
+            src={book.coverImageUrl}
+            alt={book.title}
+            loading="lazy"
+            decoding="async"
+            className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
+            onError={() => setImgFailed(true)}
+          />
+        ) : (
+          <div className={`w-full h-full ${book.coverColor || 'bg-stone-800'} flex items-center justify-center p-4 text-center`}>
+            <span className="font-serif font-medium text-white/50 text-sm">{book.title}</span>
+          </div>
+        )}
+
+        {/* Hover Overlay */}
+        <div className="absolute inset-0 bg-stone-900/60 opacity-0 group-hover:opacity-100 transition-opacity duration-300 flex items-center justify-center">
+          <span className="text-white font-medium flex items-center gap-2">
+            Detaylar <ChevronRight size={16} />
+          </span>
+        </div>
+
+        {/* Status Badge */}
+        <div className="absolute top-2 right-2 bg-white/95 dark:bg-stone-900/95 p-1.5 rounded-lg shadow-sm">
+          <StatusIcon size={14} className={status.color} />
+        </div>
+
+        {/* Item Type Badge */}
+        {book.itemType === 'magazine' && (
+          <div className="absolute bottom-2 left-2 bg-purple-500/90 text-white p-1.5 rounded-lg shadow-sm z-10" title="Dergi">
+            <Newspaper size={14} />
+          </div>
+        )}
+        {book.itemType === 'comic' && (
+          <div className="absolute bottom-2 left-2 bg-pink-500/90 text-white p-1.5 rounded-lg shadow-sm z-10" title="Çizgi Roman">
+            <ImageIcon size={14} />
+          </div>
+        )}
+
+        {/* Favorite Toggle Button */}
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleFavorite(book.id);
+          }}
+          className={`absolute top-2 left-2 p-1.5 rounded-lg shadow-sm transition-all opacity-0 group-hover:opacity-100 ${book.isFavorite ? 'bg-red-500/90 text-white opacity-100' : 'bg-white/95 dark:bg-stone-900/95 text-stone-400 hover:text-red-500'}`}
+        >
+          <Heart size={14} className={book.isFavorite ? "fill-current" : ""} />
+        </button>
+
+        {/* Progress Bar for Reading */}
+        {book.status === 'reading' && !!book.pageCount && (
+          <div className="absolute bottom-0 left-0 right-0 h-1.5 bg-black/20">
+            <div className="h-full bg-blue-500" style={{ width: `${progressOf(book)}%` }} />
+          </div>
+        )}
+      </div>
+
+      <h3 className="font-serif font-semibold text-stone-900 dark:text-stone-100 truncate flex items-center gap-2">
+        <span className="truncate">{book.title}</span>
+        {!!book.quantity && book.quantity > 1 && (
+          <span className="shrink-0 text-xs font-sans font-bold text-amber-600 bg-amber-100 dark:bg-amber-900/30 dark:text-amber-500 px-1.5 py-0.5 rounded-md">
+            x{book.quantity}
+          </span>
+        )}
+      </h3>
+      <p className="text-stone-500 dark:text-stone-400 text-sm truncate">{book.author}</p>
+    </div>
+  );
+});
+
+const BookListRow = memo(function BookListRow({ book, onOpen, onToggleFavorite }: BookCardProps) {
+  const status = getStatusInfo(book.status);
+  const StatusIcon = status.icon;
+  const progress = progressOf(book);
+  const [imgFailed, setImgFailed] = useState(false);
+
+  return (
+    <div
+      onClick={() => onOpen(book)}
+      className="cursor-pointer group flex items-center gap-4 bg-white dark:bg-[#1A1E29] p-3 rounded-2xl border border-stone-200 dark:border-white/5 hover:border-stone-300 dark:hover:border-white/20 transition-colors"
+    >
+      <div className="w-12 h-16 shrink-0 rounded-lg shadow-sm overflow-hidden bg-stone-200 dark:bg-stone-800 relative">
+        {book.coverImageUrl && !imgFailed ? (
+          <img
+            src={book.coverImageUrl}
+            alt={book.title}
+            loading="lazy"
+            decoding="async"
+            className="w-full h-full object-cover"
+            onError={() => setImgFailed(true)}
+          />
+        ) : (
+          <div className={`w-full h-full ${book.coverColor || 'bg-stone-800'}`} />
+        )}
+      </div>
+
+      <div className="flex-1 min-w-0">
+        <h3 className="font-serif font-semibold text-stone-900 dark:text-stone-100 truncate flex items-center gap-2">
+          <span className="truncate">{book.title}</span>
+          {!!book.quantity && book.quantity > 1 && (
+            <span className="shrink-0 text-xs font-sans font-bold text-amber-600 bg-amber-100 dark:bg-amber-900/30 dark:text-amber-500 px-1.5 py-0.5 rounded-md">
+              x{book.quantity}
+            </span>
+          )}
+        </h3>
+        <p className="text-stone-500 dark:text-stone-400 text-sm truncate">{book.author}</p>
+      </div>
+
+      <div className="hidden md:flex flex-col items-start w-32 shrink-0">
+        <div className="flex items-center gap-1 mb-1 text-xs text-stone-500 dark:text-stone-400">
+          {book.itemType === 'magazine' ? <><Newspaper size={12} /> Dergi</> : book.itemType === 'comic' ? <><ImageIcon size={12} /> Çizgi Roman</> : <><BookOpen size={12} /> Kitap</>}
+        </div>
+        {book.category && (
+          <span className="inline-block bg-stone-100 dark:bg-white/5 text-stone-600 dark:text-stone-300 px-2.5 py-1 rounded-md text-xs font-medium border border-stone-200 dark:border-white/10 truncate max-w-full">
+            {book.category}
+          </span>
+        )}
+      </div>
+
+      <div className="hidden sm:flex flex-col items-end justify-center w-32 shrink-0 gap-1.5">
+        <div className="flex items-center gap-1.5 text-xs font-medium text-stone-600 dark:text-stone-400">
+          <StatusIcon size={14} className={status.color} />
+          {status.label}
+        </div>
+        {book.status === 'reading' && !!book.pageCount && (
+          <div className="w-full flex items-center gap-2">
+            <div className="flex-1 h-1.5 bg-stone-200 dark:bg-stone-700 rounded-full overflow-hidden">
+              <div className="h-full bg-blue-500 rounded-full" style={{ width: `${progress}%` }} />
+            </div>
+            <span className="text-[10px] text-stone-500">{progress}%</span>
+          </div>
+        )}
+        {book.status === 'completed' && !!book.rating && (
+          <div className="flex items-center gap-1 text-xs text-amber-500 font-medium">
+            ⭐ {book.rating}/10
+          </div>
+        )}
+      </div>
+
+      <div className="shrink-0 pl-2">
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleFavorite(book.id);
+          }}
+          className={`p-2 rounded-full transition-colors ${book.isFavorite ? 'text-red-500 bg-red-50 dark:bg-red-500/10' : 'text-stone-400 hover:text-red-500 hover:bg-stone-100 dark:hover:bg-white/5'}`}
+        >
+          <Heart size={18} className={book.isFavorite ? "fill-current" : ""} />
+        </button>
+      </div>
+    </div>
+  );
+});
