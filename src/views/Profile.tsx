@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { User, Award, BookOpen, Target, Settings, CheckCircle2, ChevronRight, Bookmark, Pencil, Camera, Calendar, LogOut, X, Moon, Sun, Sunrise, Coffee, Clock } from 'lucide-react';
 import { useAppContext } from '../context/AppContext';
 import { motion } from 'motion/react';
+import { toLocalDateStr } from '../lib/utils';
 
 export function Profile() {
   const { userProfile, updateUserProfile, books, activityLogs, readingSessions, user, logout } = useAppContext();
@@ -22,8 +23,17 @@ export function Profile() {
     return acc;
   }, 0);
 
-  // Yıllık hedef yüzdesi
-  const goalProgressPercentage = Math.min(100, Math.round((totalCompletedCount / userProfile.yearlyGoal) * 100));
+  // Yıllık hedef yalnızca bu yıl bitirilen kitapları sayar (Genel Bakış ile aynı)
+  const currentYear = new Date().getFullYear();
+  const completedThisYear = completedBooks.filter(b => b.endDate && new Date(b.endDate).getFullYear() === currentYear).length;
+  const yearlyGoal = Math.max(1, userProfile.yearlyGoal || 50);
+  const goalProgressPercentage = Math.min(100, Math.round((completedThisYear / yearlyGoal) * 100));
+
+  const handleChangeAvatar = () => {
+    const url = window.prompt('Profil fotoğrafı için bir görsel bağlantısı (URL) yapıştırın. Kaldırmak için boş bırakın.', userProfile.avatarUrl || '');
+    if (url === null) return;
+    updateUserProfile({ avatarUrl: url.trim() || undefined });
+  };
   const dashOffset = 283 - (283 * goalProgressPercentage) / 100; // 283 is approx circumference of r=45
 
   // Favori Kategori Bulma
@@ -89,7 +99,7 @@ export function Profile() {
       name: 'Hedef Avcısı',
       description: 'Yıllık okuma hedefine ulaştın!',
       icon: Target,
-      unlocked: totalCompletedCount >= userProfile.yearlyGoal,
+      unlocked: completedThisYear >= yearlyGoal,
       color: 'bg-amber-500'
     },
     {
@@ -123,7 +133,7 @@ export function Profile() {
   const heatmapDays = Array.from({ length: 140 }).map((_, i) => {
     const d = new Date();
     d.setDate(d.getDate() - (139 - i));
-    const dateStr = d.toISOString().split('T')[0];
+    const dateStr = toLocalDateStr(d);
     
     // O güne ait aktiviteleri topla
     const dayLogs = activityLogs.filter(log => log.date === dateStr);
@@ -164,7 +174,7 @@ export function Profile() {
                <User size={48} />
             )}
           </div>
-          <button className="absolute bottom-0 right-0 p-2.5 bg-stone-900 dark:bg-white text-white dark:text-stone-900 rounded-full shadow-lg opacity-0 group-hover:opacity-100 transition-opacity translate-y-2 group-hover:translate-y-0">
+          <button onClick={handleChangeAvatar} title="Profil fotoğrafını değiştir" className="absolute bottom-0 right-0 p-2.5 bg-stone-900 dark:bg-white text-white dark:text-stone-900 rounded-full shadow-lg md:opacity-0 md:group-hover:opacity-100 transition-opacity">
             <Camera size={16} />
           </button>
         </div>
@@ -247,7 +257,7 @@ export function Profile() {
               <div className="flex items-center justify-center sm:justify-between w-full mb-2 gap-2">
                 <span className="text-[11px] sm:text-sm font-bold sm:font-medium text-stone-500 dark:text-stone-400 uppercase tracking-wider truncate">Yıllık Okuma Hedefi</span>
                 <button 
-                  onClick={() => setIsEditingGoal(!isEditingGoal)}
+                  onClick={() => { setTempGoal(String(userProfile.yearlyGoal)); setIsEditingGoal(!isEditingGoal); }}
                   className="text-amber-600 dark:text-amber-500 hover:bg-amber-50 dark:hover:bg-amber-500/10 p-1.5 rounded-lg transition-colors shrink-0"
                 >
                   <Settings size={16} />
@@ -267,11 +277,11 @@ export function Profile() {
                 </div>
               ) : (
                 <div className="flex items-baseline justify-center sm:justify-start gap-2 w-full">
-                  <span className="text-3xl font-bold text-stone-900 dark:text-white">{totalCompletedCount}</span>
+                  <span className="text-3xl font-bold text-stone-900 dark:text-white">{completedThisYear}</span>
                   <span className="text-stone-500 dark:text-stone-400 font-medium">/ {userProfile.yearlyGoal} kitap</span>
                 </div>
               )}
-              <p className="text-xs text-stone-400 dark:text-stone-500 mt-2 sm:mt-1">Bu yıl hedefinin {totalCompletedCount} kitabını tamamladın.</p>
+              <p className="text-xs text-stone-400 dark:text-stone-500 mt-2 sm:mt-1">{currentYear} yılında {completedThisYear} kitap bitirdin.</p>
             </div>
           </div>
         </div>

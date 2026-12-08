@@ -3,6 +3,7 @@ import { collection, onSnapshot, addDoc, doc, updateDoc, query, where, setDoc } 
 import { User, onAuthStateChanged, signOut } from 'firebase/auth';
 import { db, auth } from '../lib/firebase';
 import { Book, Note, ReadingStat, UserProfile, Shelf, ActivityLog, ReadingSession } from '../types';
+import { toLocalDateStr } from '../lib/utils';
 
 export type Theme = 'light' | 'dark';
 
@@ -399,7 +400,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const logActivity = (type: ActivityLog['type'], count: number = 1) => {
     setActivityLogs(prev => {
-      const today = new Date().toISOString().split('T')[0]; // YYYY-MM-DD
+      const today = toLocalDateStr(); // YYYY-MM-DD (yerel saat)
       const existingLogIndex = prev.findIndex(log => log.date === today && log.type === type);
       
       let newLogs;
@@ -425,7 +426,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const addReadingSession = (sessionData: Omit<ReadingSession, 'id' | 'date'>) => {
     setReadingSessions(prev => {
-      const today = new Date().toISOString().split('T')[0];
+      const today = toLocalDateStr();
       const newSession: ReadingSession = {
         ...sessionData,
         id: 'session_' + Date.now().toString(),

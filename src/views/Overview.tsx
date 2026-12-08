@@ -1,11 +1,12 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
+import { toLocalDateStr } from '../lib/utils';
 import { BookOpen, Star, CheckCircle2, TrendingUp, Quote, Clock, Activity, Target, Flame, Award, ChevronRight, X } from 'lucide-react';
 import { useAppContext } from '../context/AppContext';
 import { motion, AnimatePresence } from 'motion/react';
 import { BarChart, Bar, PieChart, Pie, Cell, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, ResponsiveContainer, Legend } from 'recharts';
 
 export function Overview() {
-  const { books, notes, theme, updateBook, updateBookStatus, readingSessions } = useAppContext();
+  const { books, notes, theme, updateBook, updateBookStatus, readingSessions, userProfile, updateUserProfile } = useAppContext();
 
   // --- 1. Dinamik İstatistikler ve Trend ---
   const currentYear = new Date().getFullYear();
@@ -44,15 +45,18 @@ export function Overview() {
   }
 
   // --- 2. Yıllık Okuma Hedefi (Progress Ring) ---
-  const [readingGoal, setReadingGoal] = useState(() => {
-    const saved = localStorage.getItem('readingGoal');
-    return saved ? parseInt(saved, 10) : 50;
-  });
+  // Profil sayfasıyla aynı hedef kullanılır (önceden iki ayrı hedef vardı).
+  const readingGoal = Math.max(1, userProfile.yearlyGoal || 50);
+  const [goalInput, setGoalInput] = useState(String(readingGoal));
+  useEffect(() => setGoalInput(String(readingGoal)), [readingGoal]);
 
-  const handleGoalChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const val = parseInt(e.target.value, 10) || 1;
-    setReadingGoal(val);
-    localStorage.setItem('readingGoal', val.toString());
+  const commitGoal = () => {
+    const val = parseInt(goalInput, 10);
+    if (!isNaN(val) && val > 0) {
+      updateUserProfile({ yearlyGoal: val });
+    } else {
+      setGoalInput(String(readingGoal));
+    }
   };
 
   const completedThisYear = books.filter(b => b.status === 'completed' && b.endDate && new Date(b.endDate).getFullYear() === currentYear).length;
@@ -65,19 +69,22 @@ export function Overview() {
   const [progressUpdate, setProgressUpdate] = useState('');
   const [showProgressInput, setShowProgressInput] = useState(false);
 
-  const genreDataMap = new Map<string, number>();
-  books.forEach(b => {
-    if (b.category) {
-      const genres = b.category.split(',').map(s => s.trim());
-      genres.forEach(g => {
-        if (g) genreDataMap.set(g, (genreDataMap.get(g) || 0) + 1);
-      });
-    }
-  });
-  const genreData = Array.from(genreDataMap.entries())
-    .map(([name, value]) => ({ name, value }))
-    .sort((a, b) => b.value - a.value)
-    .slice(0, 5);
+  // useMemo: önceden her yeniden çizimde yeni dizi oluştuğu için öneri kartı
+  // (rastgele seçim) sürekli başka kitaba atlıyordu.
+  const genreData = useMemo(() => {
+    const genreDataMap = new Map<string, number>();
+    books.forEach(b => {
+      if (b.category) {
+        b.category.split(',').map(s => s.trim()).forEach(g => {
+          if (g) genreDataMap.set(g, (genreDataMap.get(g) || 0) + 1);
+        });
+      }
+    });
+    return Array.from(genreDataMap.entries())
+      .map(([name, value]) => ({ name, value }))
+      .sort((a, b) => b.value - a.value)
+      .slice(0, 5);
+  }, [books]);
   const PIE_COLORS = ['#F59E0B', '#10B981', '#3B82F6', '#8B5CF6', '#EC4899'];
 
   const smartRecommendation = useMemo(() => {
@@ -100,32 +107,33 @@ export function Overview() {
   };
 
   // --- 4. Başyapıtlar Vitrini ---
-  const masterpieces = books.filter(b => b.isFavorite || b.rating === 5).slice(0, 10);
+  // Puanlar 1-10 ölçeğinde; önceden "rating === 5" arandığı için 9-10 puanlı kitaplar görünmüyordu.
+  const masterpieces = books.filter(b => b.isFavorite || (b.rating || 0) >= 9).slice(0, 10);
 
   // --- 5. Okuma Isı Haritası (Activity Heatmap) ---
   const heatmapData = useMemo(() => {
+    // Tarihleri yerel saate göre grupla (UTC yüzünden gece kayıtları önceki güne düşüyordu)
+    const counts = new Map<string, number>();
+    const add = (dateStr: string, n: number) => counts.set(dateStr, (counts.get(dateStr) || 0) + n);
+    books.forEach(b => {
+      if (b.addedAt) add(toLocalDateStr(b.addedAt), 1);
+      if (b.endDate) add(toLocalDateStr(b.endDate), 2);
+    });
+    notes.forEach(n => { if (n.createdAt) add(toLocalDateStr(n.createdAt), 1); });
+    // Odak seansları ve sayfa kayıtları da seriye dahil
+    (Array.isArray(readingSessions) ? readingSessions : []).forEach(s => add(s.date, 1));
+
     const days = [];
     const today = new Date();
     today.setHours(0,0,0,0);
-    
     for (let i = 27; i >= 0; i--) {
       const d = new Date(today);
       d.setDate(d.getDate() - i);
-      const dayStr = d.toISOString().split('T')[0];
-      
-      let count = 0;
-      books.forEach(b => {
-        if (b.addedAt && new Date(b.addedAt).toISOString().split('T')[0] === dayStr) count++;
-        if (b.endDate && new Date(b.endDate).toISOString().split('T')[0] === dayStr) count += 2;
-      });
-      notes.forEach(n => {
-        if (n.createdAt && new Date(n.createdAt).toISOString().split('T')[0] === dayStr) count++;
-      });
-      
-      days.push({ date: d, count, dateStr: dayStr });
+      const dayStr = toLocalDateStr(d);
+      days.push({ date: d, count: counts.get(dayStr) || 0, dateStr: dayStr });
     }
     return days;
-  }, [books, notes]);
+  }, [books, notes, readingSessions]);
 
   const getHeatmapColor = (count: number) => {
     if (count === 0) return theme === 'dark' ? 'bg-stone-800/50' : 'bg-stone-100';
@@ -144,7 +152,7 @@ export function Overview() {
     const today = new Date();
     today.setHours(0,0,0,0);
     const sevenDaysAgo = new Date(today);
-    sevenDaysAgo.setDate(today.getDate() - 7);
+    sevenDaysAgo.setDate(today.getDate() - 6); // bugün dahil son 7 gün
     
     return validSessions
       .filter(s => new Date(s.startTime) >= sevenDaysAgo)
@@ -194,7 +202,7 @@ export function Overview() {
               <div className="flex items-center gap-4 bg-white/5 p-3 rounded-xl border border-white/10">
                 <div className="text-right">
                   <div className="text-2xl font-bold text-amber-400">
-                    %{activeBook.pageCount ? Math.round(((activeBook.readPages || 0) / activeBook.pageCount) * 100) : 0}
+                    %{activeBook.pageCount ? Math.min(100, Math.round(((activeBook.readPages || 0) / activeBook.pageCount) * 100)) : 0}
                   </div>
                   <div className="text-xs text-stone-400">{activeBook.readPages || 0} / {activeBook.pageCount || '?'} Sayfa</div>
                 </div>
@@ -237,7 +245,7 @@ export function Overview() {
                       )}
                   </div>
                   <div>
-                    <span className="text-xs text-amber-400 font-medium tracking-wider uppercase mb-1 block">Yapay Zeka Önerisi</span>
+                    <span className="text-xs text-amber-400 font-medium tracking-wider uppercase mb-1 block">Sıradaki Kitap Önerisi</span>
                     <h4 className="font-medium text-white line-clamp-1">{smartRecommendation.title}</h4>
                     <p className="text-sm text-stone-400">Okumaya Başla <ChevronRight size={14} className="inline group-hover:translate-x-1 transition-transform"/></p>
                   </div>
@@ -390,10 +398,13 @@ export function Overview() {
           {/* Yıllık Hedef (Progress Ring) */}
           <motion.div className="glass-panel rounded-3xl p-6 sm:p-8 flex flex-col items-center relative overflow-hidden">
              <div className="absolute top-4 right-4 group">
-               <input 
-                 type="number" 
-                 value={readingGoal}
-                 onChange={handleGoalChange}
+               <input
+                 type="number"
+                 min="1"
+                 value={goalInput}
+                 onChange={(e) => setGoalInput(e.target.value)}
+                 onBlur={commitGoal}
+                 onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
                  className="w-16 bg-transparent border-b border-stone-300 dark:border-stone-700 text-center text-sm font-medium focus:outline-none focus:border-amber-500"
                  title="Hedefi Değiştir"
                />

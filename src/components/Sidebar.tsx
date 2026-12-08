@@ -83,7 +83,7 @@ export function Sidebar({ currentView, onChangeView }: SidebarProps) {
                {userProfile?.avatarUrl ? (
                  <img src={userProfile.avatarUrl} alt="Avatar" className="w-full h-full object-cover" />
                ) : (
-                 'O'
+                 (userProfile?.name || 'O').charAt(0).toLocaleUpperCase('tr-TR')
                )}
             </div>
             <span className="text-sm font-medium text-stone-700 dark:text-stone-300 truncate w-32">{userProfile?.name || 'Okur Profilim'}</span>

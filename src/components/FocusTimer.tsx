@@ -1,7 +1,55 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Timer, X, Play, Pause, Square, BookOpen, PenLine } from 'lucide-react';
 import { useAppContext } from '../context/AppContext';
+
+const TIMER_STORAGE_KEY = 'focusTimerState';
+
+interface SavedTimer {
+  durationMinutes: number;
+  timeLeft: number;
+  endAt: number | null;
+  isActive: boolean;
+  sessionStartTime: number | null;
+  selectedBookId: string;
+}
+
+function loadSavedTimer(): SavedTimer | null {
+  try {
+    const raw = localStorage.getItem(TIMER_STORAGE_KEY);
+    if (!raw) return null;
+    const data = JSON.parse(raw) as SavedTimer;
+    return typeof data.durationMinutes === 'number' && typeof data.timeLeft === 'number' ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+// Seans bitince kısa bir bildirim sesi ve (destekleyen telefonlarda) titreşim
+function playChime() {
+  try {
+    navigator.vibrate?.([200, 100, 200]);
+    const Ctx = window.AudioContext || (window as any).webkitAudioContext;
+    if (!Ctx) return;
+    const ctx = new Ctx();
+    [660, 880].forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.frequency.value = freq;
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      const start = ctx.currentTime + i * 0.25;
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.exponentialRampToValueAtTime(0.2, start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.4);
+      osc.start(start);
+      osc.stop(start + 0.45);
+    });
+    setTimeout(() => ctx.close(), 1200);
+  } catch {
+    // ses çalınamazsa sessizce geç
+  }
+}
 
 export function FocusTimer() {
   const { books, updateBook, logActivity, addReadingSession } = useAppContext();
@@ -10,13 +58,23 @@ export function FocusTimer() {
   const [mode, setMode] = useState<'timer' | 'manual'>('timer');
   const [selectedBookId, setSelectedBookId] = useState<string>('');
   
-  // Timer state
-  const [durationMinutes, setDurationMinutes] = useState<number>(30);
-  const [timeLeft, setTimeLeft] = useState<number>(30 * 60);
-  const [isActive, setIsActive] = useState(false);
-  const [sessionStartTime, setSessionStartTime] = useState<number | null>(null);
+  // Timer state — kaydedilmiş bir sayaç varsa (sayfa yenilendiyse) oradan devam et
+  const saved = useRef(loadSavedTimer()).current;
+  const [durationMinutes, setDurationMinutes] = useState<number>(saved?.durationMinutes ?? 30);
+  const [timeLeft, setTimeLeft] = useState<number>(() => {
+    if (!saved) return 30 * 60;
+    if (saved.isActive && saved.endAt) return Math.max(0, Math.round((saved.endAt - Date.now()) / 1000));
+    return saved.timeLeft;
+  });
+  // Çalışırken bitiş anı tutulur; kalan süre her seferinde buradan hesaplanır.
+  // Böylece sekme arka plana alınsa, telefon kilitlense veya "Manuel" sekmesine
+  // geçilse bile sayaç kaymaz/durmaz.
+  const [endAt, setEndAt] = useState<number | null>(saved?.isActive ? saved.endAt : null);
+  const [isActive, setIsActive] = useState<boolean>(saved?.isActive ?? false);
+  const [sessionStartTime, setSessionStartTime] = useState<number | null>(saved?.sessionStartTime ?? null);
   const [showCompletion, setShowCompletion] = useState(false);
   const [pagesRead, setPagesRead] = useState<string>('');
+  const completingRef = useRef(false);
 
   // Manual state
   const [manualMinutes, setManualMinutes] = useState<string>('30');
@@ -25,61 +83,94 @@ export function FocusTimer() {
   const readingBooks = books.filter(b => b.status === 'reading');
 
   useEffect(() => {
-    let interval: number | undefined;
+    if (saved?.selectedBookId) setSelectedBookId(saved.selectedBookId);
+  }, []);
 
-    if (isActive && timeLeft > 0 && mode === 'timer') {
-      interval = window.setInterval(() => {
-        setTimeLeft((time) => time - 1);
-      }, 1000);
-    } else if (isActive && timeLeft === 0 && mode === 'timer') {
-      handleComplete();
+  // Sayaç durumunu sakla (sayfa yenilenince kaybolmasın)
+  useEffect(() => {
+    if (!isActive && !sessionStartTime) {
+      localStorage.removeItem(TIMER_STORAGE_KEY);
+      return;
     }
+    localStorage.setItem(TIMER_STORAGE_KEY, JSON.stringify({
+      durationMinutes, timeLeft, endAt, isActive, sessionStartTime, selectedBookId
+    }));
+  }, [durationMinutes, isActive, endAt, sessionStartTime, selectedBookId, timeLeft]);
 
-    return () => {
-      if (interval) clearInterval(interval);
+  useEffect(() => {
+    if (!isActive || !endAt) return;
+    const tick = () => {
+      const left = Math.max(0, Math.round((endAt - Date.now()) / 1000));
+      setTimeLeft(left);
+      if (left === 0) handleComplete();
     };
-  }, [isActive, timeLeft, mode]);
+    tick();
+    const interval = window.setInterval(tick, 500);
+    document.addEventListener('visibilitychange', tick);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', tick);
+    };
+  }, [isActive, endAt]);
+
+  // Sekme başlığında kalan süre
+  useEffect(() => {
+    const baseTitle = 'Kütüphane Yönetimi';
+    document.title = isActive ? `⏱ ${formatTime(timeLeft)} · ${baseTitle}` : baseTitle;
+  }, [isActive, timeLeft]);
 
   const toggleTimer = () => {
-    if (!isActive && !sessionStartTime) {
-      setSessionStartTime(Date.now());
+    if (isActive) {
+      // Duraklat: kalan süreyi sabitle
+      const left = endAt ? Math.max(0, Math.round((endAt - Date.now()) / 1000)) : timeLeft;
+      setTimeLeft(left);
+      setEndAt(null);
+      setIsActive(false);
+    } else {
+      if (!sessionStartTime) setSessionStartTime(Date.now());
+      completingRef.current = false;
+      setEndAt(Date.now() + timeLeft * 1000);
+      setIsActive(true);
     }
-    setIsActive(!isActive);
   };
 
   const stopTimer = () => {
-    const elapsedSeconds = durationMinutes * 60 - timeLeft;
+    const currentLeft = isActive && endAt ? Math.max(0, Math.round((endAt - Date.now()) / 1000)) : timeLeft;
+    const elapsedSeconds = durationMinutes * 60 - currentLeft;
     const elapsedMinutes = Math.floor(elapsedSeconds / 60);
 
+    setIsActive(false);
+    setEndAt(null);
+
     if (elapsedMinutes > 0 && sessionStartTime) {
-      setIsActive(false);
       setShowCompletion(true);
-      
-      const endTime = Date.now();
-      
       logActivity('focus', elapsedMinutes);
       addReadingSession({
         startTime: sessionStartTime,
-        endTime,
+        endTime: Date.now(),
         durationMinutes: elapsedMinutes,
         bookId: selectedBookId || undefined
       });
-      
       setSessionStartTime(null);
     } else {
-      setIsActive(false);
       setTimeLeft(durationMinutes * 60);
       setSessionStartTime(null);
     }
   };
 
   const handleComplete = () => {
+    if (completingRef.current) return; // aynı seansın iki kez kaydedilmesini önle
+    completingRef.current = true;
+
     setIsActive(false);
+    setEndAt(null);
     setShowCompletion(true);
-    
+    setIsOpen(true);
+    playChime();
+
     const endTime = Date.now();
     const startTime = sessionStartTime || (endTime - durationMinutes * 60 * 1000);
-    
+
     // Log focus time
     logActivity('focus', durationMinutes);
     addReadingSession({
@@ -88,7 +179,7 @@ export function FocusTimer() {
       durationMinutes,
       bookId: selectedBookId || undefined
     });
-    
+
     setSessionStartTime(null);
   };
 
@@ -163,7 +254,7 @@ export function FocusTimer() {
             className="fixed bottom-[calc(5rem+env(safe-area-inset-bottom))] md:bottom-6 right-4 md:right-6 w-14 h-14 bg-amber-500 text-white rounded-full shadow-lg shadow-amber-500/20 flex items-center justify-center hover:bg-amber-600 hover:scale-105 transition-all z-40 group"
             title="Odak Modu"
           >
-            {isActive && mode === 'timer' ? (
+            {isActive ? (
               <div className="relative flex items-center justify-center">
                 <Timer size={24} className="animate-pulse" />
                 <svg className="absolute w-14 h-14 -rotate-90">

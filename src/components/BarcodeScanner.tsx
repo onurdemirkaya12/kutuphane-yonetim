@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 
 interface BarcodeScannerProps {
@@ -7,6 +7,12 @@ interface BarcodeScannerProps {
 
 export function BarcodeScanner({ onResult }: BarcodeScannerProps) {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  // onResult her yeniden çizimde yeni bir fonksiyon olarak geliyor; effect'e bağımlılık
+  // yapılırsa kamera her taramadan sonra kapanıp yeniden açılıyordu.
+  const onResultRef = useRef(onResult);
+  onResultRef.current = onResult;
+  // Aynı barkod kameranın önünde birkaç saniye kalınca tekrar okunup adet artmasın
+  const lastScanRef = useRef<{ code: string; at: number } | null>(null);
 
   useEffect(() => {
     let isMounted = true;
@@ -42,8 +48,14 @@ export function BarcodeScanner({ onResult }: BarcodeScannerProps) {
           },
           (decodedText) => {
             if (isMounted && html5Qrcode?.isScanning) {
+              const now = Date.now();
+              const last = lastScanRef.current;
+              if (last && last.code === decodedText && now - last.at < 8000) return;
+              lastScanRef.current = { code: decodedText, at: now };
+
               html5Qrcode.pause(true); // Pause scanning to prevent multiple triggers
-              onResult(decodedText);
+              navigator.vibrate?.(80);
+              onResultRef.current(decodedText);
               
               // Çoklu tarama (bulk mode) için 2 saniye sonra otomatik devam et
               setTimeout(() => {
@@ -90,7 +102,7 @@ export function BarcodeScanner({ onResult }: BarcodeScannerProps) {
         }
       }
     };
-  }, [onResult]);
+  }, []);
 
   return (
     <div className="w-full bg-stone-900 rounded-xl overflow-hidden relative min-h-[250px] flex items-center justify-center border border-stone-800">

@@ -1,10 +1,11 @@
-import React, { useState, useMemo, useDeferredValue } from 'react';
+import React, { useState, useMemo, useDeferredValue, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import { Plus, BookOpen, Clock, CheckCircle2, ChevronRight, MessageSquarePlus, X, Trash2, Edit3, Save, Search, Download, Wand2, Loader2, Heart, LayoutGrid, List, ArrowUpDown, BookmarkPlus, FolderPlus, Copy, Newspaper, Image as ImageIcon } from 'lucide-react';
 import { useAppContext } from '../context/AppContext';
 import { AddBookModal } from '../components/AddBookModal';
-import { Book, Shelf } from '../types';
+import { Book } from '../types';
+import { normalizeTr, downloadBlob, toLocalDateStr } from '../lib/utils';
 
 export function Library() {
   const { books, shelves, addShelf, deleteShelf, toggleBookInShelf, updateBookStatus, updateBook, deleteBook, addNote, toggleFavoriteBook, mergeDuplicates } = useAppContext();
@@ -13,7 +14,7 @@ export function Library() {
   const [activeTab, setActiveTab] = useState<'all' | 'shelves'>('all');
   const [newShelfName, setNewShelfName] = useState('');
   const [isCreatingShelf, setIsCreatingShelf] = useState(false);
-  const [selectedBook, setSelectedBook] = useState<Book | null>(null);
+  const [selectedBookId, setSelectedBookId] = useState<string | null>(null);
   const [noteContent, setNoteContent] = useState('');
   const [isEditing, setIsEditing] = useState(false);
   const [editTitle, setEditTitle] = useState('');
@@ -41,8 +42,39 @@ export function Library() {
 
   const deferredSearchQuery = useDeferredValue(searchQuery);
 
+  // Seçili kitap her zaman canlı listeden okunur; böylece durum/favori gibi
+  // değişiklikler açık pencereye anında yansır ve silinen kitabın penceresi kapanır.
+  const selectedBook = useMemo(
+    () => (selectedBookId ? books.find(b => b.id === selectedBookId) || null : null),
+    [books, selectedBookId]
+  );
+
+  const openBook = (book: Book) => {
+    setIsEditing(false);
+    setNoteContent('');
+    setSelectedBookId(book.id);
+  };
+
+  const closeBook = () => {
+    setIsEditing(false);
+    setSelectedBookId(null);
+  };
+
+  useEffect(() => {
+    if (!selectedBookId) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeBook();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [selectedBookId]);
+
+  const splitCategories = (category?: string) =>
+    (category || '').split(',').map(s => s.trim()).filter(Boolean);
+
   const uniqueCategories = useMemo(() => {
-    return Array.from(new Set(books.map(b => b.category).filter(Boolean))) as string[];
+    return Array.from(new Set<string>(books.flatMap(b => splitCategories(b.category))))
+      .sort((a, b) => a.localeCompare(b, 'tr'));
   }, [books]);
 
   const statusMap = {
@@ -50,20 +82,26 @@ export function Library() {
     'reading': { label: 'Okunuyor', icon: BookOpen, color: 'text-blue-500' },
     'completed': { label: 'Bitti', icon: CheckCircle2, color: 'text-emerald-500' }
   };
+  // Eski/bozuk kayıtlarda durum alanı eksikse sayfa çökmesin
+  const getStatus = (status?: string) =>
+    statusMap[status as keyof typeof statusMap] || statusMap['want-to-read'];
 
   const filteredBooks = useMemo(() => {
+    const query = normalizeTr(deferredSearchQuery);
     return books.filter(book => {
-      const matchesSearch = book.title.toLowerCase().includes(deferredSearchQuery.toLowerCase()) || 
-                            book.author.toLowerCase().includes(deferredSearchQuery.toLowerCase());
+      const matchesSearch = !query ||
+        normalizeTr(book.title).includes(query) ||
+        normalizeTr(book.author).includes(query) ||
+        normalizeTr(book.isbn).includes(query);
       const matchesStatus = statusFilter === 'all' || book.status === statusFilter;
-      const matchesCategory = categoryFilter === 'all' || book.category === categoryFilter;
+      const matchesCategory = categoryFilter === 'all' || splitCategories(book.category).includes(categoryFilter);
       const matchesType = typeFilter === 'all' || (book.itemType || 'book') === typeFilter;
       return matchesSearch && matchesStatus && matchesCategory && matchesType;
     }).sort((a, b) => {
-      if (sortBy === 'newest') return (b.addedAt || Date.now()) - (a.addedAt || Date.now());
-      if (sortBy === 'oldest') return (a.addedAt || Date.now()) - (b.addedAt || Date.now());
-      if (sortBy === 'title-asc') return a.title.localeCompare(b.title);
-      if (sortBy === 'title-desc') return b.title.localeCompare(a.title);
+      if (sortBy === 'newest') return (b.addedAt || 0) - (a.addedAt || 0);
+      if (sortBy === 'oldest') return (a.addedAt || 0) - (b.addedAt || 0);
+      if (sortBy === 'title-asc') return (a.title || '').localeCompare(b.title || '', 'tr');
+      if (sortBy === 'title-desc') return (b.title || '').localeCompare(a.title || '', 'tr');
       if (sortBy === 'rating-desc') return (b.rating || 0) - (a.rating || 0);
       return 0;
     });
@@ -81,8 +119,8 @@ export function Library() {
       const row = [
         `"${typeLabel}"`,
         `"${book.isbn || ''}"`,
-        `"${book.title.replace(/"/g, '""')}"`,
-        `"${book.author.replace(/"/g, '""')}"`
+        `"${(book.title || '').replace(/"/g, '""')}"`,
+        `"${(book.author || '').replace(/"/g, '""')}"`
       ];
       return Array(quantity).fill(row);
     });
@@ -90,12 +128,7 @@ export function Library() {
     // Bütün alanları noktalı virgül ile birleştiriyoruz
     const csvContent = bom + [headers.join(';'), ...rows.map(r => r.join(';'))].join('\n');
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `kutuphanem_isbn_${new Date().toISOString().split('T')[0]}.csv`;
-    link.click();
-    URL.revokeObjectURL(url);
+    downloadBlob(blob, `kutuphanem_isbn_${toLocalDateStr()}.csv`);
   };
 
   const autoFetchMissingCategories = async () => {
@@ -196,13 +229,13 @@ export function Library() {
   };
 
   return (
-    <div className="p-8 max-w-7xl mx-auto min-h-full relative">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-10">
+    <div className="p-4 sm:p-8 max-w-7xl mx-auto min-h-full relative">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 mb-10">
         <div>
           <h1 className="text-3xl font-serif font-semibold text-stone-900 dark:text-stone-100 mb-2">Kütüphane</h1>
           <p className="text-stone-500 dark:text-stone-400">Tüm kitaplarınız ve okuma durumlarınız.</p>
         </div>
-        <div className="flex gap-3">
+        <div className="flex flex-wrap gap-3">
           <button
             onClick={exportToCSV}
             className="anti-gravity flex items-center gap-2 bg-stone-100 dark:bg-white/5 text-stone-700 dark:text-stone-300 px-4 py-3 rounded-xl font-medium hover:bg-stone-200 dark:hover:bg-white/10 transition-colors"
@@ -358,7 +391,7 @@ export function Library() {
       {viewMode === 'grid' ? (
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-6">
             {filteredBooks.map((book) => {
-              const StatusIcon = statusMap[book.status].icon;
+              const StatusIcon = getStatus(book.status).icon;
               const progress = book.pageCount && book.readPages ? Math.round((book.readPages / book.pageCount) * 100) : 0;
               
               return (
@@ -368,7 +401,7 @@ export function Library() {
                   initial={{ opacity: 0, scale: 0.9 }}
                   animate={{ opacity: 1, scale: 1 }}
                   whileHover={{ y: -8 }}
-                  onClick={() => setSelectedBook(book)}
+                  onClick={() => openBook(book)}
                   className="anti-gravity cursor-pointer group flex flex-col"
                 >
                   <div className="relative aspect-[2/3] rounded-xl shadow-md overflow-hidden mb-4 bg-stone-200 dark:bg-stone-800">
@@ -396,7 +429,7 @@ export function Library() {
                     
                     {/* Status Badge */}
                     <div className="absolute top-2 right-2 bg-white/90 dark:bg-stone-900/90 backdrop-blur p-1.5 rounded-lg shadow-sm">
-                      <StatusIcon size={14} className={statusMap[book.status].color} />
+                      <StatusIcon size={14} className={getStatus(book.status).color} />
                     </div>
 
                     {/* Item Type Badge */}
@@ -423,7 +456,7 @@ export function Library() {
                     </button>
                     
                     {/* Progress Bar for Reading */}
-                    {book.status === 'reading' && book.pageCount && (
+                    {book.status === 'reading' && !!book.pageCount && (
                       <div className="absolute bottom-0 left-0 right-0 h-1.5 bg-black/20">
                         <div 
                           className="h-full bg-blue-500"
@@ -449,7 +482,7 @@ export function Library() {
       ) : (
         <div className="flex flex-col gap-3">
             {filteredBooks.map((book) => {
-              const StatusIcon = statusMap[book.status].icon;
+              const StatusIcon = getStatus(book.status).icon;
               const progress = book.pageCount && book.readPages ? Math.round((book.readPages / book.pageCount) * 100) : 0;
               
               return (
@@ -458,7 +491,7 @@ export function Library() {
                   key={book.id}
                   initial={{ opacity: 0, y: 10 }}
                   animate={{ opacity: 1, y: 0 }}
-                  onClick={() => setSelectedBook(book)}
+                  onClick={() => openBook(book)}
                   className="anti-gravity cursor-pointer group flex items-center gap-4 bg-white dark:bg-[#1A1E29] p-3 rounded-2xl border border-stone-200 dark:border-white/5 hover:border-stone-300 dark:hover:border-white/20 transition-all"
                 >
                   <div className="w-12 h-16 shrink-0 rounded-lg shadow-sm overflow-hidden bg-stone-200 dark:bg-stone-800 relative">
@@ -498,10 +531,10 @@ export function Library() {
 
                   <div className="hidden sm:flex flex-col items-end justify-center w-32 shrink-0 gap-1.5">
                     <div className="flex items-center gap-1.5 text-xs font-medium text-stone-600 dark:text-stone-400">
-                      <StatusIcon size={14} className={statusMap[book.status].color} />
-                      {statusMap[book.status].label}
+                      <StatusIcon size={14} className={getStatus(book.status).color} />
+                      {getStatus(book.status).label}
                     </div>
-                    {book.status === 'reading' && book.pageCount && (
+                    {book.status === 'reading' && !!book.pageCount && (
                       <div className="w-full flex items-center gap-2">
                         <div className="flex-1 h-1.5 bg-stone-200 dark:bg-stone-700 rounded-full overflow-hidden">
                           <div 
@@ -533,6 +566,19 @@ export function Library() {
                 </motion.div>
               );
             })}
+        </div>
+      )}
+
+      {activeTab === 'all' && books.length > 0 && filteredBooks.length === 0 && (
+        <div className="py-16 text-center flex flex-col items-center justify-center text-stone-400">
+          <Search size={48} className="mb-4 opacity-50" />
+          <p className="text-lg">Aramanıza uyan kitap bulunamadı.</p>
+          <button
+            onClick={() => { setSearchQuery(''); setStatusFilter('all'); setCategoryFilter('all'); setTypeFilter('all'); }}
+            className="mt-4 text-sm font-medium text-amber-600 dark:text-amber-500 hover:underline"
+          >
+            Filtreleri temizle
+          </button>
         </div>
       )}
 
@@ -626,7 +672,7 @@ export function Library() {
                     {shelfBooks.map(book => (
                       <div 
                         key={book.id} 
-                        onClick={() => setSelectedBook(book)}
+                        onClick={() => openBook(book)}
                         className="w-32 sm:w-40 shrink-0 snap-start cursor-pointer group"
                       >
                         <div className="aspect-[2/3] rounded-xl shadow-md overflow-hidden mb-3 bg-stone-200 dark:bg-stone-800 relative">
@@ -665,17 +711,17 @@ export function Library() {
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              onClick={() => setSelectedBook(null)}
+              onClick={closeBook}
               className="fixed inset-0 bg-stone-900/40 dark:bg-black/60 backdrop-blur-md z-40"
             />
             <div className="fixed inset-0 pointer-events-none z-50 flex items-center justify-center p-4">
               <motion.div
                 layoutId={`book-${selectedBook.id}`}
-                className="pointer-events-auto w-full max-w-3xl bg-white dark:bg-[#1A1E29] rounded-3xl shadow-2xl overflow-hidden flex flex-col md:flex-row border border-stone-200 dark:border-white/10"
+                className="pointer-events-auto w-full max-w-3xl max-h-[90dvh] overflow-y-auto bg-white dark:bg-[#1A1E29] rounded-3xl shadow-2xl flex flex-col md:flex-row border border-stone-200 dark:border-white/10"
               >
                 <div className="w-full md:w-1/3 bg-stone-100 dark:bg-[#0B0C10] p-8 flex flex-col items-center justify-center border-r border-stone-200 dark:border-white/5 relative">
                   <button 
-                    onClick={() => setSelectedBook(null)}
+                    onClick={closeBook}
                     className="absolute top-4 left-4 p-2 text-stone-400 hover:text-stone-600 dark:hover:text-stone-200 md:hidden"
                   >
                     <X size={20} />
@@ -713,25 +759,29 @@ export function Library() {
                     <button 
                       onClick={() => {
                         if (isEditing) {
+                          if (!editTitle.trim()) {
+                            alert('Kitap adı boş bırakılamaz.');
+                            return;
+                          }
+                          // Boş bırakılan alanlar da kaydedilir; böylece yanlış kapak/kategori silinebilir.
                           const updates: Partial<Book> = {
-                            title: editTitle,
-                            author: editAuthor,
-                            description: editDescription
+                            title: editTitle.trim(),
+                            author: editAuthor.trim(),
+                            description: editDescription,
+                            coverImageUrl: editCoverUrl.trim(),
+                            isbn: editIsbn.trim().replace(/[- ]/g, ''),
+                            category: editCategory.trim(),
                           };
-                          if (editCoverUrl) updates.coverImageUrl = editCoverUrl;
-                          if (editIsbn) updates.isbn = editIsbn;
-                          if (editCategory) updates.category = editCategory;
-                          if (editPageCount !== '') updates.pageCount = Number(editPageCount);
-                          if (editReadPages !== '') updates.readPages = Number(editReadPages);
-                          if (editQuantity !== '') updates.quantity = Number(editQuantity);
-                          
+                          if (editPageCount !== '') updates.pageCount = Math.max(0, Math.round(Number(editPageCount)));
+                          if (editReadPages !== '') updates.readPages = Math.max(0, Math.round(Number(editReadPages)));
+                          if (editQuantity !== '') updates.quantity = Math.max(1, Math.round(Number(editQuantity)));
+
                           if (selectedBook.status === 'completed') {
-                            if (editRating !== '') updates.rating = Number(editRating);
-                            if (editEmotion) updates.emotion = editEmotion;
+                            if (editRating !== '') updates.rating = Math.min(10, Math.max(1, Math.round(Number(editRating))));
+                            updates.emotion = editEmotion.trim();
                           }
                           
                           updateBook(selectedBook.id, updates);
-                          setSelectedBook({ ...selectedBook, ...updates });
                           setIsEditing(false);
                         } else {
                           setEditTitle(selectedBook.title);
@@ -748,7 +798,7 @@ export function Library() {
                           setIsEditing(true);
                         }
                       }}
-                      className="p-2 text-stone-400 hover:text-stone-600 dark:hover:text-stone-200 hidden md:flex items-center gap-1 rounded-full hover:bg-stone-100 dark:hover:bg-white/5 transition-colors"
+                      className="p-2 text-stone-400 hover:text-stone-600 dark:hover:text-stone-200 flex items-center gap-1 rounded-full hover:bg-stone-100 dark:hover:bg-white/5 transition-colors"
                       title={isEditing ? "Kaydet" : "Düzenle"}
                     >
                       {isEditing ? <Save size={20} /> : <Edit3 size={20} />}
@@ -757,16 +807,16 @@ export function Library() {
                       onClick={() => {
                         if (window.confirm("Bu kitabı kütüphaneden silmek istediğinize emin misiniz?")) {
                           deleteBook(selectedBook.id);
-                          setSelectedBook(null);
+                          closeBook();
                         }
                       }}
-                      className="p-2 text-stone-400 hover:text-red-500 dark:hover:text-red-400 hidden md:block rounded-full hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors"
+                      className="p-2 text-stone-400 hover:text-red-500 dark:hover:text-red-400 block rounded-full hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors"
                       title="Sil"
                     >
                       <Trash2 size={20} />
                     </button>
                     <button 
-                      onClick={() => setSelectedBook(null)}
+                      onClick={closeBook}
                       className="p-2 text-stone-400 hover:text-stone-600 dark:hover:text-stone-200 hidden md:block rounded-full hover:bg-stone-100 dark:hover:bg-white/5 transition-colors"
                     >
                       <X size={20} />
@@ -992,7 +1042,6 @@ export function Library() {
                           
                           if (Object.keys(updates).length > 0) {
                             updateBook(selectedBook.id, updates);
-                            setSelectedBook({ ...selectedBook, ...updates });
                           } else {
                             alert("Ek bilgi bulunamadı.");
                           }

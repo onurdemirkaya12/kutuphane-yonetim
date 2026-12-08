@@ -1,8 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { PenLine, Star, BookOpen, Send, Bookmark, Edit2, Trash2, X, Save, Search, Download, Quote } from 'lucide-react';
 import { useAppContext } from '../context/AppContext';
 import { Note } from '../types';
+import { normalizeTr, downloadBlob, toLocalDateStr } from '../lib/utils';
 
 export function Notes() {
   const { notes, books, toggleFavoriteNote, addNote, updateNote, deleteNote } = useAppContext();
@@ -43,13 +44,20 @@ export function Notes() {
     return books.find(b => b.id === bookId) || null;
   };
 
+  // Kitap seçim listeleri alfabetik (441 kitaplık sırasız listede aramak zordu)
+  const sortedBooks = useMemo(
+    () => [...books].sort((a, b) => (a.title || '').localeCompare(b.title || '', 'tr')),
+    [books]
+  );
+
   const filteredNotes = notes.filter(note => {
     const book = getBook(note.bookId);
-    const bookTitle = book?.title?.toLowerCase() || '';
-    const content = (note.content || '').toLowerCase();
-    const query = (searchQuery || '').toLowerCase();
-    
-    const matchesSearch = content.includes(query) || bookTitle.includes(query);
+    const query = normalizeTr(searchQuery);
+
+    const matchesSearch = !query ||
+      normalizeTr(note.content).includes(query) ||
+      normalizeTr(book?.title).includes(query) ||
+      normalizeTr(book?.author).includes(query);
     const matchesBook = filterBookId === 'all' || note.bookId === filterBookId;
     const matchesFavorite = !filterFavorites || note.isFavoriteQuote;
     
@@ -67,12 +75,7 @@ export function Notes() {
     }).join('\n');
     
     const blob = new Blob([bom + textContent], { type: 'text/plain;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `kutuphanem_notlar_${new Date().toISOString().split('T')[0]}.txt`;
-    link.click();
-    URL.revokeObjectURL(url);
+    downloadBlob(blob, `kutuphanem_notlar_${toLocalDateStr()}.txt`);
   };
 
   const handleAddNote = (e: React.FormEvent) => {
@@ -152,12 +155,12 @@ export function Notes() {
               >
                 <option value="">Kitap Seçin (Opsiyonel)</option>
                 <optgroup label="Şu An Okunanlar">
-                  {books.filter(b => b.status === 'reading').map(b => (
+                  {sortedBooks.filter(b => b.status === 'reading').map(b => (
                     <option key={b.id} value={b.id}>{b.title}</option>
                   ))}
                 </optgroup>
                 <optgroup label="Tüm Kitaplar">
-                  {books.filter(b => b.status !== 'reading').map(b => (
+                  {sortedBooks.filter(b => b.status !== 'reading').map(b => (
                     <option key={b.id} value={b.id}>{b.title}</option>
                   ))}
                 </optgroup>
@@ -245,7 +248,7 @@ export function Notes() {
             className="px-4 py-3 bg-white dark:bg-[#1A1E29] border border-stone-200 dark:border-white/10 rounded-xl focus:outline-none focus:ring-2 focus:ring-amber-500 dark:text-stone-200 cursor-pointer appearance-none min-w-[160px]"
           >
             <option value="all">Tüm Kitaplar</option>
-            {books.filter(b => notes.some(n => n.bookId === b.id)).map(b => (
+            {sortedBooks.filter(b => notes.some(n => n.bookId === b.id)).map(b => (
               <option key={b.id} value={b.id}>{b.title}</option>
             ))}
           </select>
