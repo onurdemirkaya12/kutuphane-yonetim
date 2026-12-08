@@ -3,6 +3,7 @@ import { toLocalDateStr } from '../lib/utils';
 import { BookOpen, Star, CheckCircle2, TrendingUp, Quote, Clock, Activity, Target, Flame, Award, ChevronRight, X, Shuffle } from 'lucide-react';
 import { useAppContext } from '../context/AppContext';
 import { isOwned } from '../types';
+import { CurrentlyReadingCard, FinishSnapshot } from '../components/CurrentlyReadingCard';
 import { motion, AnimatePresence } from 'motion/react';
 import { BarChart, Bar, PieChart, Pie, Cell, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, ResponsiveContainer, Legend } from 'recharts';
 
@@ -67,8 +68,21 @@ export function Overview() {
   // --- 3. Akıllı Canlı Durum Afişi ---
   const currentlyReading = books.filter(b => b.status === 'reading');
   const activeBook = currentlyReading[0];
-  const [progressUpdate, setProgressUpdate] = useState('');
-  const [showProgressInput, setShowProgressInput] = useState(false);
+
+  // Bitirilen kitap için birkaç saniyelik "Geri al"
+  const [undo, setUndo] = useState<FinishSnapshot | null>(null);
+  useEffect(() => {
+    if (!undo) return;
+    const t = setTimeout(() => setUndo(null), 10000);
+    return () => clearTimeout(t);
+  }, [undo]);
+  const handleUndoFinish = async () => {
+    if (!undo) return;
+    const snap = undo;
+    setUndo(null);
+    // undefined verilen alanlar kayıttan silinir: kitap tam olarak eski hâline döner
+    await updateBook(snap.id, { status: 'reading', readPages: snap.readPages, endDate: snap.endDate, rating: snap.rating });
+  };
 
   // useMemo: önceden her yeniden çizimde yeni dizi oluştuğu için öneri kartı
   // (rastgele seçim) sürekli başka kitaba atlıyordu.
@@ -99,13 +113,6 @@ export function Overview() {
     return wantToRead.length > 0 ? wantToRead[Math.floor(Math.random() * wantToRead.length)] : null;
   }, [activeBook, books, genreData]);
 
-  const handleUpdateProgress = () => {
-    if (activeBook && progressUpdate) {
-      updateBook(activeBook.id, { readPages: parseInt(progressUpdate, 10) });
-      setShowProgressInput(false);
-      setProgressUpdate('');
-    }
-  };
 
   // --- 4. Başyapıtlar Vitrini ---
   // Puanlar 1-10 ölçeğinde; önceden "rating === 5" arandığı için 9-10 puanlı kitaplar görünmüyordu.
@@ -179,6 +186,22 @@ export function Overview() {
 
   return (
     <div className="p-4 sm:p-8 max-w-7xl mx-auto space-y-8">
+      <AnimatePresence>
+        {undo && (
+          <motion.div
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 20 }}
+            role="status"
+            className="fixed z-50 bottom-20 md:bottom-6 left-1/2 -translate-x-1/2 w-[calc(100%-2rem)] max-w-md bg-stone-900 dark:bg-stone-800 text-white rounded-xl shadow-2xl border border-white/10 px-4 py-3 flex items-center gap-3"
+          >
+            <CheckCircle2 size={18} className="text-emerald-400 shrink-0" />
+            <span className="text-sm flex-1 min-w-0"><strong className="font-semibold">{undo.title}</strong> bitti olarak işaretlendi.</span>
+            <button onClick={handleUndoFinish} className="text-sm font-semibold text-amber-400 hover:text-amber-300 shrink-0">Geri al</button>
+            <button onClick={() => setUndo(null)} className="text-stone-400 hover:text-white shrink-0" aria-label="Kapat"><X size={16} /></button>
+          </motion.div>
+        )}
+      </AnimatePresence>
       {/* Canlı Durum Afişi */}
       <motion.div 
         initial={{ opacity: 0, y: -20 }}
@@ -192,55 +215,7 @@ export function Overview() {
 
         <div className="relative z-10 w-full">
           {activeBook ? (
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 w-full">
-              <div className="flex items-start gap-4">
-                <div className="w-16 h-24 rounded-lg overflow-hidden shadow-lg shrink-0">
-                  {activeBook.coverImageUrl ? (
-                    <img src={activeBook.coverImageUrl} alt={activeBook.title} className="w-full h-full object-cover" />
-                  ) : (
-                    <div className={`w-full h-full ${activeBook.coverColor} flex items-center justify-center`}><BookOpen size={24} className="text-white/50"/></div>
-                  )}
-                </div>
-                <div>
-                  <div className="flex items-center gap-2 mb-1">
-                    <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                    <span className="text-xs uppercase tracking-wider text-stone-400 font-semibold">Şu An Okuyorsunuz</span>
-                  </div>
-                  <h3 className="font-serif text-2xl font-bold text-white mb-1">{activeBook.title}</h3>
-                  <p className="text-stone-400 text-sm">{activeBook.author}</p>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-4 bg-white/5 p-3 rounded-xl border border-white/10">
-                <div className="text-right">
-                  <div className="text-2xl font-bold text-amber-400">
-                    %{activeBook.pageCount ? Math.min(100, Math.round(((activeBook.readPages || 0) / activeBook.pageCount) * 100)) : 0}
-                  </div>
-                  <div className="text-xs text-stone-400">{activeBook.readPages || 0} / {activeBook.pageCount || '?'} Sayfa</div>
-                </div>
-                <div className="h-10 w-px bg-white/10 mx-2" />
-                {!showProgressInput ? (
-                  <div className="flex flex-col gap-2">
-                    <button onClick={() => setShowProgressInput(true)} className="px-4 py-1.5 bg-white/10 hover:bg-white/20 text-sm font-medium rounded-lg transition-colors">İlerlemeyi Güncelle</button>
-                    <button onClick={() => updateBookStatus(activeBook.id, 'completed')} className="px-4 py-1.5 bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30 text-sm font-medium rounded-lg transition-colors">Kitabı Bitirdim</button>
-                  </div>
-                ) : (
-                  <div className="flex gap-2 items-center">
-                    <input 
-                      type="number" 
-                      autoFocus
-                      placeholder="Sayfa"
-                      value={progressUpdate}
-                      onChange={(e) => setProgressUpdate(e.target.value)}
-                      onKeyDown={(e) => e.key === 'Enter' && handleUpdateProgress()}
-                      className="w-20 px-2 py-1.5 bg-black/50 border border-white/20 rounded-lg text-white text-sm focus:outline-none"
-                    />
-                    <button onClick={handleUpdateProgress} className="px-3 py-1.5 bg-amber-500 text-stone-900 text-sm font-bold rounded-lg hover:bg-amber-400">Kaydet</button>
-                    <button onClick={() => setShowProgressInput(false)} className="px-2 py-1.5 text-stone-400 hover:text-white"><X size={18}/></button>
-                  </div>
-                )}
-              </div>
-            </div>
+            <CurrentlyReadingCard books={currentlyReading} onFinished={setUndo} />
           ) : (
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 w-full">
               <div>
