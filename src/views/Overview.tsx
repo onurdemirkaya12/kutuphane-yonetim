@@ -1,7 +1,8 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { toLocalDateStr } from '../lib/utils';
-import { BookOpen, Star, CheckCircle2, TrendingUp, Quote, Clock, Activity, Target, Flame, Award, ChevronRight, X } from 'lucide-react';
+import { BookOpen, Star, CheckCircle2, TrendingUp, Quote, Clock, Activity, Target, Flame, Award, ChevronRight, X, Shuffle } from 'lucide-react';
 import { useAppContext } from '../context/AppContext';
+import { isOwned } from '../types';
 import { motion, AnimatePresence } from 'motion/react';
 import { BarChart, Bar, PieChart, Pie, Cell, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, ResponsiveContainer, Legend } from 'recharts';
 
@@ -90,7 +91,7 @@ export function Overview() {
   const smartRecommendation = useMemo(() => {
     if (activeBook) return null;
     const topGenre = genreData[0]?.name;
-    const wantToRead = books.filter(b => b.status === 'want-to-read');
+    const wantToRead = books.filter(b => b.status === 'want-to-read' && isOwned(b));
     if (topGenre) {
       const match = wantToRead.find(b => b.category?.includes(topGenre));
       if (match) return match;
@@ -144,6 +145,17 @@ export function Overview() {
 
   // Basic Stats
   const favoriteNotes = notes.filter(n => n.isFavoriteQuote);
+
+  // Günün alıntısı: favori alıntılardan (yoksa tüm notlardan) her gün bir tane.
+  // Karıştır düğmesi aynı gün içinde sıradakine geçer.
+  const [quoteShift, setQuoteShift] = useState(0);
+  const quotePool = favoriteNotes.length > 0 ? favoriteNotes : notes.filter(n => (n.content || '').trim().length >= 20);
+  const dailyQuote = useMemo(() => {
+    if (quotePool.length === 0) return null;
+    const dayNumber = Math.floor(new Date(toLocalDateStr() + 'T00:00:00').getTime() / 86400000);
+    return quotePool[(dayNumber + quoteShift) % quotePool.length];
+  }, [quotePool, quoteShift]);
+  const dailyQuoteBook = dailyQuote ? books.find(b => b.id === dailyQuote.bookId) : null;
   const gridBooks = [...books.filter(b => b.status === 'completed')].sort((a, b) => (b.endDate || 0) - (a.endDate || 0));
 
   // Weekly Focus Time
@@ -266,7 +278,7 @@ export function Overview() {
             <motion.div variants={itemVariants} className="glass-panel anti-gravity rounded-2xl p-5 flex flex-col justify-center">
               <div className="flex justify-between items-start mb-2">
                 <div className="p-2 bg-blue-500/10 text-blue-500 rounded-lg"><BookOpen size={20} /></div>
-                <span className="text-2xl font-bold text-stone-900 dark:text-stone-100">{books.reduce((sum, b) => sum + (b.quantity || 1), 0)}</span>
+                <span className="text-2xl font-bold text-stone-900 dark:text-stone-100">{books.filter(isOwned).reduce((sum, b) => sum + (b.quantity || 1), 0)}</span>
               </div>
               <p className="text-sm font-medium text-stone-500 dark:text-stone-400">Toplam Kitap</p>
             </motion.div>
@@ -473,11 +485,29 @@ export function Overview() {
           <motion.div className="glass-panel rounded-3xl p-6 sm:p-8">
             <h2 className="text-xl font-serif font-semibold text-stone-900 dark:text-stone-100 mb-6 flex items-center gap-2">
               <Quote size={20} className="text-amber-500" />
-              Favori Alıntılar
+              Alıntılar
             </h2>
+            {dailyQuote && (
+              <div className="mb-6 p-5 rounded-2xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200/70 dark:border-amber-500/20">
+                <div className="flex items-center justify-between mb-3">
+                  <span className="text-xs font-semibold uppercase tracking-wider text-amber-700 dark:text-amber-400">Günün Alıntısı</span>
+                  {quotePool.length > 1 && (
+                    <button onClick={() => setQuoteShift(n => n + 1)} className="p-1.5 rounded-lg text-amber-700/70 dark:text-amber-400/70 hover:bg-amber-100 dark:hover:bg-amber-500/10 hover:text-amber-700" title="Başka bir alıntı göster">
+                      <Shuffle size={14} />
+                    </button>
+                  )}
+                </div>
+                <p className="font-serif text-stone-800 dark:text-stone-100 text-base leading-relaxed">"{dailyQuote.content}"</p>
+                {dailyQuoteBook && (
+                  <p className="text-xs text-stone-500 dark:text-stone-400 mt-3 font-medium">
+                    — {dailyQuoteBook.title}{dailyQuoteBook.author ? `, ${dailyQuoteBook.author}` : ''}{dailyQuote.pageNumber ? ` (s. ${dailyQuote.pageNumber})` : ''}
+                  </p>
+                )}
+              </div>
+            )}
             <div className="space-y-6">
               {favoriteNotes.length > 0 ? (
-                favoriteNotes.slice(0, 5).map((note, idx) => {
+                favoriteNotes.filter(n => n.id !== dailyQuote?.id).slice(0, 4).map((note, idx) => {
                   const book = books.find(b => b.id === note.bookId);
                   return (
                     <motion.div key={note.id} className="relative pl-6">
@@ -487,7 +517,7 @@ export function Overview() {
                     </motion.div>
                   )
                 })
-              ) : <div className="text-stone-500 text-sm py-4">Henüz favori alıntınız yok.</div>}
+              ) : <div className="text-stone-500 text-sm py-4">Notlar sayfasında bir notu yıldızlayınca favori alıntıların burada görünür.</div>}
             </div>
           </motion.div>
         </div>

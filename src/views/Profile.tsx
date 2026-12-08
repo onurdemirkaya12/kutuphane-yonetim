@@ -3,6 +3,7 @@ import { User, Award, BookOpen, Target, Settings, CheckCircle2, ChevronRight, Bo
 import { useAppContext } from '../context/AppContext';
 import { motion } from 'motion/react';
 import { toLocalDateStr } from '../lib/utils';
+import { DataTools } from '../components/DataTools';
 
 export function Profile() {
   const { userProfile, updateUserProfile, books, activityLogs, readingSessions, user, logout } = useAppContext();
@@ -435,6 +436,8 @@ export function Profile() {
           </div>
         </div>
       </motion.div>
+
+      <DataTools />
 
     </div>
   );

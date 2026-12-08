@@ -1,7 +1,15 @@
 import { initializeApp } from "firebase/app";
 import { getAuth } from "firebase/auth";
-import { getFirestore } from "firebase/firestore";
+import {
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  memoryLocalCache,
+  type Firestore,
+} from "firebase/firestore";
 
+// Bu değerler gizli değildir; Firebase web uygulamaları bunları tarayıcıya zaten gönderir.
+// Verileri koruyan şey firestore.rules dosyasındaki güvenlik kurallarıdır.
 const firebaseConfig = {
   apiKey: "AIzaSyCVPxIB-_dA2agEq4NAceH3v3TBKKNKWZ4",
   authDomain: "kutuphane-yonetim-3470c.firebaseapp.com",
@@ -12,13 +20,29 @@ const firebaseConfig = {
   measurementId: "G-XJLF680ZB1"
 };
 
-// Initialize Firebase
 const app = initializeApp(firebaseConfig);
 
-// Initialize Firebase Auth and get a reference to the service
 export const auth = getAuth(app);
 
-// Initialize Cloud Firestore and get a reference to the service
-export const db = getFirestore(app);
+// Çevrimdışı önbellek: veriler tarayıcıda da saklanır. Açılış hızlanır, internet
+// yokken kitaplar görünür ve yapılan değişiklikler bağlantı gelince gönderilir.
+// Birden çok sekme açıkken de çalışır. Tarayıcı desteklemiyorsa (ör. gizli sekme)
+// bellek önbelleğine düşülür.
+function createDb(): Firestore {
+  try {
+    return initializeFirestore(app, {
+      localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
+      ignoreUndefinedProperties: true,
+    });
+  } catch (e) {
+    console.warn("Kalıcı önbellek açılamadı, bellek önbelleği kullanılıyor:", e);
+    return initializeFirestore(app, {
+      localCache: memoryLocalCache(),
+      ignoreUndefinedProperties: true,
+    });
+  }
+}
+
+export const db = createDb();
 
 export default app;

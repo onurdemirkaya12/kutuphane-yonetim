@@ -1,19 +1,29 @@
 import React, { useState, useMemo, useDeferredValue, useEffect, useCallback, useRef, memo } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'motion/react';
-import { Plus, BookOpen, Clock, CheckCircle2, ChevronRight, MessageSquarePlus, X, Trash2, Edit3, Save, Search, Download, Wand2, Loader2, Heart, LayoutGrid, List, ArrowUpDown, BookmarkPlus, FolderPlus, Copy, Newspaper, Image as ImageIcon } from 'lucide-react';
+import { Plus, BookOpen, Clock, CheckCircle2, ChevronRight, MessageSquarePlus, X, Trash2, Edit3, Save, Search, Download, Wand2, Loader2, Heart, LayoutGrid, List, ArrowUpDown, BookmarkPlus, FolderPlus, Copy, Newspaper, Image as ImageIcon, ShoppingCart, Handshake, Layers, Undo2 } from 'lucide-react';
 import { useAppContext } from '../context/AppContext';
 import { AddBookModal } from '../components/AddBookModal';
-import { Book } from '../types';
+import { Book, isOwned } from '../types';
 import { normalizeTr, downloadBlob, toLocalDateStr } from '../lib/utils';
 
 const PAGE_SIZE = 40;
+/** Bu kadar gün geçen ödünçler "geri iste" olarak işaretlenir */
+const LOAN_REMINDER_DAYS = 30;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+type LibraryTab = 'all' | 'wishlist' | 'loaned' | 'shelves';
+
+const daysSince = (ts?: number) => (ts ? Math.max(0, Math.floor((Date.now() - ts) / DAY_MS)) : 0);
 
 export function Library() {
   const { books, shelves, addShelf, deleteShelf, toggleBookInShelf, updateBookStatus, updateBook, deleteBook, addNote, toggleFavoriteBook, mergeDuplicates } = useAppContext();
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [isMerging, setIsMerging] = useState(false);
-  const [activeTab, setActiveTab] = useState<'all' | 'shelves'>('all');
+  const [activeTab, setActiveTab] = useState<LibraryTab>('all');
+  const [loanInput, setLoanInput] = useState<string | null>(null); // null = ödünç formu kapalı
+  const [editSeries, setEditSeries] = useState('');
+  const [editSeriesIndex, setEditSeriesIndex] = useState<number | ''>('');
   const [newShelfName, setNewShelfName] = useState('');
   const [isCreatingShelf, setIsCreatingShelf] = useState(false);
   const [selectedBookId, setSelectedBookId] = useState<string | null>(null);
@@ -37,7 +47,7 @@ export function Library() {
   const [typeFilter, setTypeFilter] = useState<'all' | 'book' | 'magazine' | 'comic'>('all');
   
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
-  const [sortBy, setSortBy] = useState<'newest' | 'oldest' | 'title-asc' | 'title-desc' | 'rating-desc'>('newest');
+  const [sortBy, setSortBy] = useState<'newest' | 'oldest' | 'title-asc' | 'title-desc' | 'rating-desc' | 'series'>('newest');
   
   const [isAutoFetching, setIsAutoFetching] = useState(false);
   const [autoFetchProgress, setAutoFetchProgress] = useState({ current: 0, total: 0 });
@@ -55,6 +65,7 @@ export function Library() {
   const openBook = useCallback((book: Book) => {
     setIsEditing(false);
     setNoteContent('');
+    setLoanInput(null);
     setSelectedBookId(book.id);
   }, []);
 
@@ -86,27 +97,65 @@ export function Library() {
 
   // Arama metni kitap listesi değişince bir kez hazırlanır, her tuşta yeniden hesaplanmaz
   const searchIndex = useMemo(
-    () => new Map(books.map(b => [b.id, normalizeTr(`${b.title} ${b.author} ${b.isbn || ''}`)])),
+    () => new Map(books.map(b => [b.id, normalizeTr(`${b.title} ${b.author} ${b.isbn || ''} ${b.series || ''} ${b.loanedTo || ''}`)])),
     [books]
   );
+
+  const tabCounts = useMemo(() => ({
+    all: books.filter(isOwned).length,
+    wishlist: books.filter(b => !isOwned(b)).length,
+    loaned: books.filter(b => isOwned(b) && !!b.loanedTo).length,
+  }), [books]);
+
+  const matchesTab = (book: Book) => {
+    if (activeTab === 'wishlist') return !isOwned(book);
+    if (activeTab === 'loaned') return isOwned(book) && !!book.loanedTo;
+    return isOwned(book);
+  };
 
   const filteredBooks = useMemo(() => {
     const query = normalizeTr(deferredSearchQuery);
     return books.filter(book => {
+      if (!matchesTab(book)) return false;
       const matchesSearch = !query || (searchIndex.get(book.id) || '').includes(query);
       const matchesStatus = statusFilter === 'all' || book.status === statusFilter;
       const matchesCategory = categoryFilter === 'all' || splitCategories(book.category).includes(categoryFilter);
       const matchesType = typeFilter === 'all' || (book.itemType || 'book') === typeFilter;
       return matchesSearch && matchesStatus && matchesCategory && matchesType;
     }).sort((a, b) => {
+      // Ödünçtekiler sekmesinde varsayılan sıralama: en uzun süredir dışarıda olan önce
+      if (activeTab === 'loaned' && sortBy === 'newest') return (a.loanedAt || 0) - (b.loanedAt || 0);
       if (sortBy === 'newest') return (b.addedAt || 0) - (a.addedAt || 0);
       if (sortBy === 'oldest') return (a.addedAt || 0) - (b.addedAt || 0);
       if (sortBy === 'title-asc') return (a.title || '').localeCompare(b.title || '', 'tr');
       if (sortBy === 'title-desc') return (b.title || '').localeCompare(a.title || '', 'tr');
       if (sortBy === 'rating-desc') return (b.rating || 0) - (a.rating || 0);
+      if (sortBy === 'series') {
+        // Serisi olanlar önce, seri adına ve sırasına göre; serisizler sonda isme göre
+        if (!!a.series !== !!b.series) return a.series ? -1 : 1;
+        const bySeries = (a.series || '').localeCompare(b.series || '', 'tr');
+        if (bySeries !== 0) return bySeries;
+        const byIndex = (a.seriesIndex ?? Infinity) - (b.seriesIndex ?? Infinity);
+        if (byIndex !== 0 && !Number.isNaN(byIndex)) return byIndex;
+        return (a.title || '').localeCompare(b.title || '', 'tr');
+      }
       return 0;
     });
-  }, [books, searchIndex, deferredSearchQuery, statusFilter, categoryFilter, typeFilter, sortBy]);
+  }, [books, searchIndex, deferredSearchQuery, statusFilter, categoryFilter, typeFilter, sortBy, activeTab]);
+
+  // Açık kitabın serisindeki diğer kitaplar ve aradaki eksik sıra numaraları
+  const seriesInfo = useMemo(() => {
+    if (!selectedBook?.series) return null;
+    const key = normalizeTr(selectedBook.series);
+    const members = books
+      .filter(b => b.series && normalizeTr(b.series) === key)
+      .sort((a, b) => (a.seriesIndex ?? 999) - (b.seriesIndex ?? 999));
+    const indices = new Set<number>(members.map(b => b.seriesIndex).filter((n): n is number => typeof n === 'number' && Number.isInteger(n)));
+    const max = indices.size ? Math.max(...Array.from(indices)) : 0;
+    const missing: number[] = [];
+    for (let i = 1; i < max; i++) if (!indices.has(i)) missing.push(i);
+    return { members, missing };
+  }, [books, selectedBook]);
 
   // Kitaplar parça parça çizilir: önce PAGE_SIZE kadarı, kaydırdıkça devamı.
   // 400+ kartı tek seferde çizmek sayfayı saniyelerce donduruyordu.
@@ -116,7 +165,7 @@ export function Library() {
 
   useEffect(() => {
     setVisibleCount(PAGE_SIZE);
-  }, [deferredSearchQuery, statusFilter, categoryFilter, typeFilter, sortBy, viewMode]);
+  }, [deferredSearchQuery, statusFilter, categoryFilter, typeFilter, sortBy, viewMode, activeTab]);
 
   useEffect(() => {
     const el = loadMoreRef.current;
@@ -313,23 +362,42 @@ export function Library() {
         </div>
       </div>
 
-      <div className="flex border-b border-stone-200 dark:border-white/10 mb-8">
-        <button
-          onClick={() => setActiveTab('all')}
-          className={`px-6 py-3 font-medium transition-colors border-b-2 ${activeTab === 'all' ? 'border-amber-500 text-amber-600 dark:text-amber-500' : 'border-transparent text-stone-500 hover:text-stone-700 dark:hover:text-stone-300'}`}
-        >
-          Tüm Kitaplar
-        </button>
-        <button
-          onClick={() => setActiveTab('shelves')}
-          className={`px-6 py-3 font-medium transition-colors border-b-2 flex items-center gap-2 ${activeTab === 'shelves' ? 'border-amber-500 text-amber-600 dark:text-amber-500' : 'border-transparent text-stone-500 hover:text-stone-700 dark:hover:text-stone-300'}`}
-        >
-          <BookmarkPlus size={18} />
-          Özel Raflarım
-        </button>
+      <div className="flex border-b border-stone-200 dark:border-white/10 mb-8 overflow-x-auto hide-scrollbar">
+        {([
+          { id: 'all', label: 'Tüm Kitaplar', icon: null, count: tabCounts.all },
+          { id: 'wishlist', label: 'İstek Listesi', icon: ShoppingCart, count: tabCounts.wishlist },
+          { id: 'loaned', label: 'Ödünçtekiler', icon: Handshake, count: tabCounts.loaned },
+          { id: 'shelves', label: 'Özel Raflarım', icon: BookmarkPlus, count: shelves.length },
+        ] as const).map(tab => {
+          const Icon = tab.icon;
+          return (
+            <button
+              key={tab.id}
+              onClick={() => setActiveTab(tab.id)}
+              className={`px-4 sm:px-6 py-3 font-medium transition-colors border-b-2 flex items-center gap-2 whitespace-nowrap ${activeTab === tab.id ? 'border-amber-500 text-amber-600 dark:text-amber-500' : 'border-transparent text-stone-500 hover:text-stone-700 dark:hover:text-stone-300'}`}
+            >
+              {Icon && <Icon size={18} />}
+              {tab.label}
+              {tab.count > 0 && (
+                <span className="text-xs font-semibold bg-stone-100 dark:bg-white/5 text-stone-500 dark:text-stone-400 px-2 py-0.5 rounded-full">{tab.count}</span>
+              )}
+            </button>
+          );
+        })}
       </div>
 
-      {activeTab === 'all' && (
+      {activeTab === 'loaned' && tabCounts.loaned > 0 && (
+        <p className="text-sm text-stone-500 dark:text-stone-400 -mt-4 mb-6">
+          En uzun süredir dışarıda olanlar önce. {LOAN_REMINDER_DAYS} günü geçenler kırmızıyla işaretlenir.
+        </p>
+      )}
+      {activeTab === 'wishlist' && tabCounts.wishlist > 0 && (
+        <p className="text-sm text-stone-500 dark:text-stone-400 -mt-4 mb-6">
+          Almak istediğin kitaplar. Satın aldığında kitabı açıp "Satın aldım" de, kütüphanene geçsin. Kitapçıda "Yeni Kitap Ekle → Bende Var mı?" ile barkod okutarak kontrol edebilirsin.
+        </p>
+      )}
+
+      {activeTab !== 'shelves' && (
         <>
           <div className="flex flex-col lg:flex-row gap-4 mb-8">
         <div className="relative flex-1">
@@ -390,6 +458,7 @@ export function Library() {
               <option value="title-asc">İsim (A-Z)</option>
               <option value="title-desc">İsim (Z-A)</option>
               <option value="rating-desc">En Yüksek Puan</option>
+              <option value="series">Seriye Göre</option>
             </select>
           </div>
           
@@ -438,7 +507,23 @@ export function Library() {
         </div>
       )}
 
-      {activeTab === 'all' && books.length > 0 && filteredBooks.length === 0 && (
+      {activeTab === 'wishlist' && tabCounts.wishlist === 0 && (
+        <div className="py-20 text-center flex flex-col items-center justify-center text-stone-400">
+          <ShoppingCart size={64} className="mb-4 opacity-50" />
+          <p className="text-lg">İstek listen boş.</p>
+          <p className="text-sm mt-2 max-w-md">Almak istediğin kitapları "Yeni Kitap Ekle" penceresinde "İstek listeme" seçeneğiyle ekleyebilirsin.</p>
+        </div>
+      )}
+
+      {activeTab === 'loaned' && tabCounts.loaned === 0 && (
+        <div className="py-20 text-center flex flex-col items-center justify-center text-stone-400">
+          <Handshake size={64} className="mb-4 opacity-50" />
+          <p className="text-lg">Ödünç verilmiş kitap yok.</p>
+          <p className="text-sm mt-2 max-w-md">Bir kitabı ödünç verdiğinde kitabı açıp "Ödünç ver" ile kime verdiğini yaz; burada takip edersin.</p>
+        </div>
+      )}
+
+      {activeTab !== 'shelves' && (tabCounts[activeTab] ?? 0) > 0 && filteredBooks.length === 0 && (
         <div className="py-16 text-center flex flex-col items-center justify-center text-stone-400">
           <Search size={48} className="mb-4 opacity-50" />
           <p className="text-lg">Aramanıza uyan kitap bulunamadı.</p>
@@ -451,7 +536,7 @@ export function Library() {
         </div>
       )}
 
-      {activeTab === 'all' && books.length === 0 && (
+      {activeTab === 'all' && tabCounts.all === 0 && (
         <div className="py-20 text-center flex flex-col items-center justify-center text-stone-400">
           <BookOpen size={64} className="mb-4 opacity-50" />
           <p className="text-lg">Kütüphaneniz şu an boş.</p>
@@ -647,6 +732,9 @@ export function Library() {
                           if (editPageCount !== '') updates.pageCount = Math.max(0, Math.round(Number(editPageCount)));
                           if (editReadPages !== '') updates.readPages = Math.max(0, Math.round(Number(editReadPages)));
                           if (editQuantity !== '') updates.quantity = Math.max(1, Math.round(Number(editQuantity)));
+                          // Seri boş bırakılırsa kayıttan silinir
+                          updates.series = editSeries.trim() || undefined;
+                          updates.seriesIndex = editSeries.trim() && editSeriesIndex !== '' ? Math.max(0, Number(editSeriesIndex)) : undefined;
 
                           if (selectedBook.status === 'completed') {
                             if (editRating !== '') updates.rating = Math.min(10, Math.max(1, Math.round(Number(editRating))));
@@ -667,6 +755,8 @@ export function Library() {
                           setEditQuantity(selectedBook.quantity || 1);
                           setEditRating(selectedBook.rating || '');
                           setEditEmotion(selectedBook.emotion || '');
+                          setEditSeries(selectedBook.series || '');
+                          setEditSeriesIndex(selectedBook.seriesIndex ?? '');
                           setIsEditing(true);
                         }
                       }}
@@ -735,6 +825,37 @@ export function Library() {
                         className="text-sm text-stone-600 dark:text-stone-300 w-full bg-transparent border-b border-stone-300 dark:border-stone-700 focus:outline-none focus:border-stone-500 pb-1"
                         placeholder="Örn: 9780140449136"
                       />
+
+                      <div className="flex gap-4 mt-4">
+                        <div className="flex-[3]">
+                          <label className="block text-xs font-medium text-stone-400 dark:text-stone-500 uppercase tracking-wider mb-1">Seri (İsteğe Bağlı)</label>
+                          <input
+                            type="text"
+                            value={editSeries}
+                            onChange={e => setEditSeries(e.target.value)}
+                            list="seriesOptions"
+                            className="text-sm text-stone-600 dark:text-stone-300 w-full bg-transparent border-b border-stone-300 dark:border-stone-700 focus:outline-none focus:border-stone-500 pb-1"
+                            placeholder="Örn: Yüzüklerin Efendisi"
+                          />
+                          <datalist id="seriesOptions">
+                            {Array.from(new Set(books.map(b => b.series).filter(Boolean) as string[])).sort((a, b) => a.localeCompare(b, 'tr')).map(s => (
+                              <option key={s} value={s} />
+                            ))}
+                          </datalist>
+                        </div>
+                        <div className="flex-1">
+                          <label className="block text-xs font-medium text-stone-400 dark:text-stone-500 uppercase tracking-wider mb-1">Sırası</label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="any"
+                            value={editSeriesIndex}
+                            onChange={e => setEditSeriesIndex(e.target.value === '' ? '' : Number(e.target.value))}
+                            className="text-sm text-stone-600 dark:text-stone-300 w-full bg-transparent border-b border-stone-300 dark:border-stone-700 focus:outline-none focus:border-stone-500 pb-1"
+                            placeholder="Örn: 2"
+                          />
+                        </div>
+                      </div>
 
                       <label className="block text-xs font-medium text-stone-400 dark:text-stone-500 uppercase tracking-wider mb-1 mt-4">Adet (Miktar)</label>
                       <input 
@@ -817,6 +938,11 @@ export function Library() {
                             {selectedBook.category}
                           </span>
                         )}
+                        {selectedBook.series && (
+                          <span className="inline-flex items-center gap-1 bg-indigo-50 dark:bg-indigo-900/20 text-indigo-700 dark:text-indigo-300 px-3 py-1 rounded-full text-xs font-medium border border-indigo-200 dark:border-indigo-900/50">
+                            <Layers size={12} /> {selectedBook.series}{selectedBook.seriesIndex !== undefined ? ` #${selectedBook.seriesIndex}` : ''}
+                          </span>
+                        )}
                         {selectedBook.status === 'completed' && selectedBook.rating && (
                           <span className="inline-flex items-center gap-1 bg-amber-50 dark:bg-amber-900/20 text-amber-700 dark:text-amber-400 px-3 py-1 rounded-full text-xs font-medium border border-amber-200 dark:border-amber-900/50">
                             ⭐ {selectedBook.rating}/10
@@ -828,8 +954,101 @@ export function Library() {
                           </span>
                         )}
                       </div>
-                      {!selectedBook.category && !selectedBook.rating && !selectedBook.emotion && <div className="mb-6" />}
-                      
+                      {!selectedBook.category && !selectedBook.rating && !selectedBook.emotion && !selectedBook.series && <div className="mb-6" />}
+
+                      {/* İstek listesi / ödünç durumu */}
+                      {!isOwned(selectedBook) ? (
+                        <div className="mb-6 p-4 rounded-2xl bg-amber-50 dark:bg-amber-900/10 border border-amber-200 dark:border-amber-900/40 flex flex-wrap items-center justify-between gap-3">
+                          <p className="text-sm text-amber-800 dark:text-amber-300 flex items-center gap-2">
+                            <ShoppingCart size={16} /> Bu kitap istek listende, henüz kütüphanende değil.
+                          </p>
+                          <button
+                            onClick={() => updateBook(selectedBook.id, { owned: undefined, addedAt: Date.now() })}
+                            className="px-3 py-1.5 rounded-lg text-sm font-medium bg-amber-500 text-white hover:bg-amber-600 transition-colors"
+                          >
+                            Satın aldım, kütüphaneme ekle
+                          </button>
+                        </div>
+                      ) : selectedBook.loanedTo ? (
+                        (() => {
+                          const days = daysSince(selectedBook.loanedAt);
+                          const overdue = days >= LOAN_REMINDER_DAYS;
+                          return (
+                            <div className={`mb-6 p-4 rounded-2xl border flex flex-wrap items-center justify-between gap-3 ${overdue ? 'bg-red-50 dark:bg-red-900/10 border-red-200 dark:border-red-900/40' : 'bg-blue-50 dark:bg-blue-900/10 border-blue-200 dark:border-blue-900/40'}`}>
+                              <div className={`text-sm ${overdue ? 'text-red-700 dark:text-red-300' : 'text-blue-800 dark:text-blue-300'}`}>
+                                <p className="flex items-center gap-2 font-medium">
+                                  <Handshake size={16} /> Ödünç verildi: {selectedBook.loanedTo}
+                                </p>
+                                <p className="text-xs mt-1 opacity-80">
+                                  {selectedBook.loanedAt ? new Date(selectedBook.loanedAt).toLocaleDateString('tr-TR', { day: 'numeric', month: 'long', year: 'numeric' }) : ''}
+                                  {' · '}{days === 0 ? 'bugün verildi' : `${days} gündür dışarıda`}
+                                  {overdue && ' · geri isteme zamanı'}
+                                </p>
+                              </div>
+                              <button
+                                onClick={() => updateBook(selectedBook.id, { loanedTo: undefined, loanedAt: undefined })}
+                                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium bg-white dark:bg-[#151820] border border-stone-200 dark:border-white/10 text-stone-700 dark:text-stone-200 hover:bg-stone-50 dark:hover:bg-white/5 transition-colors"
+                              >
+                                <Undo2 size={14} /> Geri geldi
+                              </button>
+                            </div>
+                          );
+                        })()
+                      ) : loanInput !== null ? (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            if (!loanInput.trim()) return;
+                            updateBook(selectedBook.id, { loanedTo: loanInput.trim(), loanedAt: Date.now() });
+                            setLoanInput(null);
+                          }}
+                          className="mb-6 flex gap-2"
+                        >
+                          <input
+                            autoFocus
+                            value={loanInput}
+                            onChange={e => setLoanInput(e.target.value)}
+                            placeholder="Kime ödünç verdin? (Örn: Ayşe)"
+                            maxLength={200}
+                            className="flex-1 min-w-0 bg-stone-50 dark:bg-[#0B0C10] border border-stone-200 dark:border-white/10 text-stone-700 dark:text-stone-300 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-stone-500"
+                          />
+                          <button type="submit" disabled={!loanInput.trim()} className="px-3 py-2 rounded-xl text-sm font-medium bg-stone-900 dark:bg-white text-white dark:text-stone-900 disabled:opacity-50">Kaydet</button>
+                          <button type="button" onClick={() => setLoanInput(null)} className="p-2 text-stone-400 hover:text-stone-600"><X size={18} /></button>
+                        </form>
+                      ) : (
+                        <button
+                          onClick={() => setLoanInput('')}
+                          className="mb-6 flex items-center gap-2 text-sm text-stone-500 dark:text-stone-400 font-medium hover:text-stone-800 dark:hover:text-stone-200 w-fit"
+                        >
+                          <Handshake size={16} /> Ödünç ver
+                        </button>
+                      )}
+
+                      {/* Serideki diğer kitaplar */}
+                      {seriesInfo && (seriesInfo.members.length > 1 || seriesInfo.missing.length > 0) && (
+                        <div className="mb-6">
+                          <p className="text-xs font-medium text-stone-400 dark:text-stone-500 uppercase tracking-wider mb-2">Serideki Kitaplar</p>
+                          <div className="flex flex-wrap gap-2">
+                            {seriesInfo.members.map(b => (
+                              <button
+                                key={b.id}
+                                onClick={() => b.id !== selectedBook.id && openBook(b)}
+                                className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${b.id === selectedBook.id ? 'bg-indigo-500 text-white border-indigo-500' : 'bg-stone-50 dark:bg-[#151820] text-stone-600 dark:text-stone-300 border-stone-200 dark:border-white/10 hover:border-indigo-400'}`}
+                                title={b.title}
+                              >
+                                {b.seriesIndex !== undefined ? `#${b.seriesIndex} ` : ''}{b.title.length > 28 ? b.title.slice(0, 27) + '…' : b.title}
+                                {!isOwned(b) && ' (istek)'}
+                              </button>
+                            ))}
+                          </div>
+                          {seriesInfo.missing.length > 0 && (
+                            <p className="text-xs text-stone-500 dark:text-stone-400 mt-2">
+                              Eksik: {seriesInfo.missing.map(n => `#${n}`).join(', ')}
+                            </p>
+                          )}
+                        </div>
+                      )}
+
                       {/* Raf Seçimi */}
                       {shelves.length > 0 && (
                         <div className="mb-6">
@@ -1049,6 +1268,20 @@ const BookGridCard = memo(function BookGridCard({ book, onOpen, onToggleFavorite
           </div>
         )}
 
+        {/* İstek listesi / ödünç rozeti */}
+        {!isOwned(book) ? (
+          <div className="absolute bottom-2 right-2 bg-amber-500/95 text-white px-1.5 py-1 rounded-lg shadow-sm z-10 flex items-center gap-1 text-[10px] font-semibold" title="İstek listesinde">
+            <ShoppingCart size={12} /> İstek
+          </div>
+        ) : book.loanedTo ? (
+          <div
+            className={`absolute bottom-2 right-2 ${daysSince(book.loanedAt) >= LOAN_REMINDER_DAYS ? 'bg-red-500/95' : 'bg-blue-500/95'} text-white px-1.5 py-1 rounded-lg shadow-sm z-10 flex items-center gap-1 text-[10px] font-semibold max-w-[75%]`}
+            title={`Ödünç: ${book.loanedTo}`}
+          >
+            <Handshake size={12} className="shrink-0" /> <span className="truncate">{book.loanedTo}</span>
+          </div>
+        ) : null}
+
         {/* Favorite Toggle Button */}
         <button
           onClick={(e) => {
@@ -1077,6 +1310,11 @@ const BookGridCard = memo(function BookGridCard({ book, onOpen, onToggleFavorite
         )}
       </h3>
       <p className="text-stone-500 dark:text-stone-400 text-sm truncate">{book.author}</p>
+      {book.series && (
+        <p className="text-xs text-indigo-600 dark:text-indigo-400 truncate flex items-center gap-1 mt-0.5">
+          <Layers size={11} className="shrink-0" /> <span className="truncate">{book.series}{book.seriesIndex !== undefined ? ` #${book.seriesIndex}` : ''}</span>
+        </p>
+      )}
     </div>
   );
 });
@@ -1116,7 +1354,17 @@ const BookListRow = memo(function BookListRow({ book, onOpen, onToggleFavorite }
             </span>
           )}
         </h3>
-        <p className="text-stone-500 dark:text-stone-400 text-sm truncate">{book.author}</p>
+        <p className="text-stone-500 dark:text-stone-400 text-sm truncate">
+          {book.author}
+          {book.series && <span className="text-indigo-600 dark:text-indigo-400"> · {book.series}{book.seriesIndex !== undefined ? ` #${book.seriesIndex}` : ''}</span>}
+        </p>
+        {!isOwned(book) ? (
+          <span className="inline-flex items-center gap-1 mt-1 text-[11px] font-semibold text-amber-700 dark:text-amber-400"><ShoppingCart size={11} /> İstek listesinde</span>
+        ) : book.loanedTo ? (
+          <span className={`inline-flex items-center gap-1 mt-1 text-[11px] font-semibold ${daysSince(book.loanedAt) >= LOAN_REMINDER_DAYS ? 'text-red-600 dark:text-red-400' : 'text-blue-600 dark:text-blue-400'}`}>
+            <Handshake size={11} /> Ödünç: {book.loanedTo} · {daysSince(book.loanedAt)} gün
+          </span>
+        ) : null}
       </div>
 
       <div className="hidden md:flex flex-col items-start w-32 shrink-0">

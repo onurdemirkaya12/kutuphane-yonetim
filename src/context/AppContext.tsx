@@ -1,11 +1,17 @@
-import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
-import { collection, onSnapshot, addDoc, doc, updateDoc, query, where, setDoc } from 'firebase/firestore';
+import React, { createContext, useContext, useState, useEffect, useMemo, useCallback, ReactNode } from 'react';
+import {
+  collection, onSnapshot, addDoc, doc, updateDoc, deleteDoc, query, where, setDoc, getDoc,
+  writeBatch, increment, arrayUnion, arrayRemove, deleteField,
+} from 'firebase/firestore';
 import { User, onAuthStateChanged, signOut } from 'firebase/auth';
 import { db, auth } from '../lib/firebase';
-import { Book, Note, ReadingStat, UserProfile, Shelf, ActivityLog, ReadingSession } from '../types';
-import { toLocalDateStr } from '../lib/utils';
+import { Book, Note, UserProfile, Shelf, ActivityLog, ReadingSession, ActivityMonthDoc, isOwned } from '../types';
+import { toLocalDateStr, normalizeTr } from '../lib/utils';
 
 export type Theme = 'light' | 'dark';
+
+/** addBook sonucu: yeni mi eklendi, adedi mi arttı, istek listesinden mi taşındı, zaten var mıydı */
+export type AddBookResult = 'added' | 'incremented' | 'converted' | 'exists' | 'error';
 
 interface AppContextType {
   user: User | null;
@@ -13,13 +19,16 @@ interface AppContextType {
   logout: () => Promise<void>;
   viewingUserId: string | null;
   setViewingUserId: (id: string | null) => void;
+  /** Şu an görüntülenen kütüphanenin sahibi (kendi hesabın ya da yöneticinin baktığı kullanıcı) */
+  targetUserId: string | null;
   books: Book[];
   notes: Note[];
-  stats: ReadingStat[];
   userProfile: UserProfile;
   shelves: Shelf[];
   activityLogs: ActivityLog[];
   readingSessions: ReadingSession[];
+  /** Ham ay belgeleri (yedekleme için) */
+  activityMonths: ActivityMonthDoc[];
   updateUserProfile: (profile: Partial<UserProfile>) => void;
   addShelf: (name: string, color: string) => void;
   deleteShelf: (id: string) => void;
@@ -28,8 +37,8 @@ interface AppContextType {
   addReadingSession: (session: Omit<ReadingSession, 'id' | 'date'>) => void;
   theme: Theme;
   toggleTheme: () => void;
-  addBook: (book: Omit<Book, 'id'>) => void;
-  addBooksBulk: (booksText: string) => void;
+  findBook: (q: { isbn?: string; title?: string; author?: string }) => Book | null;
+  addBook: (book: Omit<Book, 'id'>) => Promise<AddBookResult>;
   addNote: (content: string, bookId?: string, pageNumber?: number) => void;
   toggleFavoriteBook: (id: string) => void;
   toggleFavoriteNote: (id: string) => void;
@@ -41,16 +50,103 @@ interface AppContextType {
   mergeDuplicates: () => Promise<void>;
 }
 
-const defaultStats: ReadingStat[] = [
-  { month: 'Oca', pagesRead: 450 },
-  { month: 'Şub', pagesRead: 320 },
-  { month: 'Mar', pagesRead: 600 },
-  { month: 'Nis', pagesRead: 410 },
-  { month: 'May', pagesRead: 750 },
-  { month: 'Haz', pagesRead: 500 },
-];
-
 const AppContext = createContext<AppContextType | undefined>(undefined);
+
+const cleanIsbn = (isbn?: string) => (isbn || '').replace(/[- ]/g, '');
+const monthOf = (date: string) => date.slice(0, 7); // YYYY-MM-DD → YYYY-MM
+const activityDocId = (uid: string, month: string) => `${uid}_${month}`;
+
+function readLocal<T>(key: string): T | null {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw || raw === 'undefined') return null;
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Eski sürüm raf, profil, aktivite ve okuma oturumlarını yalnızca tarayıcıda
+ * (localStorage) tutuyordu. Bu tarayıcıda o veriler varsa hesabına bir kez aktarılır.
+ * Tek bir toplu yazma (batch) kullanılır: ya hepsi yazılır ya hiçbiri.
+ * Tarayıcıdaki kopya silinmez, yedek olarak kalır.
+ */
+async function migrateLocalData(uid: string, email: string | null) {
+  const profile = readLocal<UserProfile>('userProfile');
+  const shelves = readLocal<Shelf[]>('shelves') || [];
+  const logs = readLocal<ActivityLog[]>('activityLogs') || [];
+  const sessions = readLocal<ReadingSession[]>('readingSessions') || [];
+
+  if (!profile && shelves.length === 0 && logs.length === 0 && sessions.length === 0) return;
+
+  const batch = writeBatch(db);
+
+  if (profile) {
+    const userSnap = await getDoc(doc(db, 'users', uid));
+    if (!userSnap.data()?.profile && email) {
+      // email ve lastLogin de yazılır: kullanıcı kaydı henüz yoksa kurallar bunları ister
+      batch.set(doc(db, 'users', uid), {
+        email,
+        lastLogin: new Date().toISOString(),
+        profile: {
+          name: profile.name || 'Kitap Kurdu',
+          yearlyGoal: Number(profile.yearlyGoal) || 50,
+          joinDate: Number(profile.joinDate) || Date.now(),
+          ...(profile.avatarUrl ? { avatarUrl: profile.avatarUrl } : {}),
+        },
+      }, { merge: true });
+    }
+  }
+
+  for (const s of shelves) {
+    if (!s?.id || !s.name) continue;
+    batch.set(doc(db, 'shelves', s.id), {
+      userId: uid,
+      name: s.name,
+      color: s.color || 'bg-stone-500',
+      bookIds: Array.isArray(s.bookIds) ? s.bookIds : [],
+      createdAt: Number(s.createdAt) || Date.now(),
+    }, { merge: true });
+  }
+
+  const months = new Map<string, { days: Record<string, Record<string, any>>; sessions: ReadingSession[] }>();
+  const monthEntry = (m: string) => {
+    if (!months.has(m)) months.set(m, { days: {}, sessions: [] });
+    return months.get(m)!;
+  };
+  for (const log of logs) {
+    if (!log?.date || !log.type || !log.count) continue;
+    const day = (monthEntry(monthOf(log.date)).days[log.date] ||= {});
+    day[log.type] = (day[log.type] || 0) + log.count;
+  }
+  for (const s of sessions) {
+    if (!s?.date || !s.startTime) continue;
+    monthEntry(monthOf(s.date)).sessions.push({
+      id: s.id || `session_${s.startTime}`,
+      date: s.date,
+      startTime: s.startTime,
+      endTime: s.endTime || s.startTime,
+      durationMinutes: s.durationMinutes || 0,
+      ...(s.bookId ? { bookId: s.bookId } : {}),
+    });
+  }
+  for (const [month, data] of months) {
+    const days: Record<string, Record<string, any>> = {};
+    for (const [date, counts] of Object.entries(data.days)) {
+      days[date] = {};
+      for (const [type, count] of Object.entries(counts)) days[date][type] = increment(count as number);
+    }
+    batch.set(doc(db, 'activity', activityDocId(uid, month)), {
+      userId: uid,
+      month,
+      ...(Object.keys(days).length ? { days } : {}),
+      ...(data.sessions.length ? { sessions: arrayUnion(...data.sessions) } : {}),
+    }, { merge: true });
+  }
+
+  await batch.commit();
+}
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
@@ -59,35 +155,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [books, setBooks] = useState<Book[]>([]);
   const [notes, setNotes] = useState<Note[]>([]);
   const [theme, setTheme] = useState<Theme>('light');
-  const [userProfile, setUserProfile] = useState<UserProfile>(() => {
-    const saved = localStorage.getItem('userProfile');
-    return saved ? JSON.parse(saved) : {
-      name: 'Kitap Kurdu',
-      yearlyGoal: 50,
-      joinDate: Date.now()
-    };
-  });
-  
-  const [shelves, setShelves] = useState<Shelf[]>(() => {
-    try {
-      const saved = localStorage.getItem('shelves');
-      return saved ? JSON.parse(saved) : [];
-    } catch(e) { return []; }
-  });
+  const [profileData, setProfileData] = useState<Partial<UserProfile> | null>(null);
+  const [shelves, setShelves] = useState<Shelf[]>([]);
+  const [activityMonths, setActivityMonths] = useState<ActivityMonthDoc[]>([]);
 
-  const [activityLogs, setActivityLogs] = useState<ActivityLog[]>(() => {
-    try {
-      const saved = localStorage.getItem('activityLogs');
-      return saved ? JSON.parse(saved) : [];
-    } catch(e) { return []; }
-  });
-
-  const [readingSessions, setReadingSessions] = useState<ReadingSession[]>(() => {
-    try {
-      const saved = localStorage.getItem('readingSessions');
-      return (saved && saved !== 'undefined') ? JSON.parse(saved) : [];
-    } catch(e) { return []; }
-  });
+  const targetUserId = user ? (viewingUserId || user.uid) : null;
 
   // Theme logic
   useEffect(() => {
@@ -148,124 +220,135 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return () => unsubscribe();
   }, []);
 
+  // Eski tarayıcı verilerini hesaba bir kez aktar
+  useEffect(() => {
+    if (!user || !user.emailVerified) return;
+    const flagKey = `firestoreMigrated_${user.uid}`;
+    if (localStorage.getItem(flagKey)) return;
+    migrateLocalData(user.uid, user.email)
+      .then(() => localStorage.setItem(flagKey, String(Date.now())))
+      .catch(e => console.error("Tarayıcıdaki veriler hesaba aktarılamadı:", e));
+  }, [user]);
+
   // Firebase Realtime Listeners
   useEffect(() => {
-    if (!user) {
+    if (!user || !targetUserId) {
       setBooks([]);
       setNotes([]);
+      setShelves([]);
+      setActivityMonths([]);
+      setProfileData(null);
       return;
     }
-    const targetUserId = viewingUserId || user.uid;
 
-    // Kitapları dinle
-    const qBooks = query(collection(db, 'books'), where('userId', '==', targetUserId));
-    const unsubscribeBooks = onSnapshot(qBooks, (snapshot) => {
-      const booksData = snapshot.docs.map(doc => ({
-        id: doc.id,
-        ...doc.data()
-      })) as Book[];
-      setBooks(booksData);
-    });
+    const onError = (what: string) => (e: unknown) => console.error(`${what} okunamadı:`, e);
 
-    // Notları dinle
-    const qNotes = query(collection(db, 'notes'), where('userId', '==', targetUserId));
-    const unsubscribeNotes = onSnapshot(qNotes, (snapshot) => {
-      const notesData = snapshot.docs.map(doc => ({
-        id: doc.id,
-        ...doc.data()
-      })) as Note[];
-      
-      // En son eklenen not en üstte olsun
-      notesData.sort((a, b) => b.createdAt - a.createdAt);
-      setNotes(notesData);
-    });
+    const unsubscribers = [
+      onSnapshot(query(collection(db, 'books'), where('userId', '==', targetUserId)), (snapshot) => {
+        setBooks(snapshot.docs.map(d => ({ id: d.id, ...d.data() })) as Book[]);
+      }, onError('Kitaplar')),
 
-    // Component unmount olduğunda dinlemeyi bırak
-    return () => {
-      unsubscribeBooks();
-      unsubscribeNotes();
+      onSnapshot(query(collection(db, 'notes'), where('userId', '==', targetUserId)), (snapshot) => {
+        const notesData = snapshot.docs.map(d => ({ id: d.id, ...d.data() })) as Note[];
+        notesData.sort((a, b) => b.createdAt - a.createdAt);
+        setNotes(notesData);
+      }, onError('Notlar')),
+
+      onSnapshot(query(collection(db, 'shelves'), where('userId', '==', targetUserId)), (snapshot) => {
+        const data = snapshot.docs.map(d => ({ id: d.id, ...d.data() })) as Shelf[];
+        data.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+        setShelves(data);
+      }, onError('Raflar')),
+
+      onSnapshot(query(collection(db, 'activity'), where('userId', '==', targetUserId)), (snapshot) => {
+        setActivityMonths(snapshot.docs.map(d => d.data() as ActivityMonthDoc));
+      }, onError('Okuma geçmişi')),
+
+      onSnapshot(doc(db, 'users', targetUserId), (snapshot) => {
+        setProfileData((snapshot.data()?.profile as Partial<UserProfile>) || null);
+      }, onError('Profil')),
+    ];
+
+    return () => unsubscribers.forEach(u => u());
+  }, [user, targetUserId]);
+
+  const userProfile = useMemo<UserProfile>(() => {
+    const created = user?.metadata.creationTime ? Date.parse(user.metadata.creationTime) : Date.now();
+    return {
+      name: profileData?.name || 'Kitap Kurdu',
+      yearlyGoal: Number(profileData?.yearlyGoal) || 50,
+      joinDate: Number(profileData?.joinDate) || created,
+      ...(profileData?.avatarUrl ? { avatarUrl: profileData.avatarUrl } : {}),
     };
-  }, [user, viewingUserId]);
+  }, [profileData, user]);
 
-  const addBook = async (bookData: Omit<Book, 'id'>) => {
+  const activityLogs = useMemo<ActivityLog[]>(() =>
+    activityMonths.flatMap(m =>
+      Object.entries(m.days || {}).flatMap(([date, counts]) =>
+        Object.entries(counts || {})
+          .filter(([, count]) => typeof count === 'number' && count > 0)
+          .map(([type, count]) => ({ id: `${date}_${type}`, date, type: type as ActivityLog['type'], count: count as number }))
+      )
+    ), [activityMonths]);
+
+  const readingSessions = useMemo<ReadingSession[]>(() =>
+    activityMonths.flatMap(m => m.sessions || []).sort((a, b) => a.startTime - b.startTime),
+    [activityMonths]);
+
+  const findBook = useCallback((q: { isbn?: string; title?: string; author?: string }) => {
+    const isbn = cleanIsbn(q.isbn);
+    if (isbn) {
+      const byIsbn = books.find(b => cleanIsbn(b.isbn) === isbn);
+      if (byIsbn) return byIsbn;
+    }
+    const title = normalizeTr(q.title);
+    if (!title) return null;
+    const author = normalizeTr(q.author);
+    return books.find(b => {
+      if (normalizeTr(b.title) !== title) return false;
+      const bAuthor = normalizeTr(b.author);
+      return !author || !bAuthor || bAuthor === author;
+    }) || null;
+  }, [books]);
+
+  const addBook = async (bookData: Omit<Book, 'id'>): Promise<AddBookResult> => {
     try {
-      let existingBook = null;
-      if (bookData.isbn) {
-        existingBook = books.find(b => b.isbn === bookData.isbn);
-      } else {
-        existingBook = books.find(b => 
-          b.title.toLowerCase() === bookData.title.toLowerCase() && 
-          b.author.toLowerCase() === bookData.author.toLowerCase()
-        );
+      if (!targetUserId) throw new Error('Oturum açılmamış!');
+      const existing = findBook(bookData);
+
+      if (existing) {
+        const ref = doc(db, 'books', existing.id);
+        // İstek listesindeki kitap satın alındı: kütüphaneye taşı
+        if (!isOwned(existing) && isOwned(bookData)) {
+          await updateDoc(ref, { owned: true, addedAt: Date.now() });
+          return 'converted';
+        }
+        // İstek listesine eklenmek istenen kitap zaten var
+        if (!isOwned(bookData)) return 'exists';
+        await updateDoc(ref, { quantity: (existing.quantity || 1) + 1 });
+        return 'incremented';
       }
 
-      if (existingBook) {
-        const bookRef = doc(db, 'books', existingBook.id);
-        const newQuantity = (existingBook.quantity || 1) + 1;
-        await updateDoc(bookRef, { quantity: newQuantity });
-      } else {
-        if (!user) throw new Error('Oturum açılmamış!');
-        await addDoc(collection(db, 'books'), {
-          ...bookData,
-          quantity: 1,
-          userId: viewingUserId || user.uid
-        });
-      }
+      await addDoc(collection(db, 'books'), {
+        ...bookData,
+        quantity: 1,
+        userId: targetUserId
+      });
+      return 'added';
     } catch (error) {
       console.error("Kitap eklenirken hata oluştu: ", error);
-    }
-  };
-
-  const addBooksBulk = async (booksText: string) => {
-    const lines = booksText.split('\n').filter(line => line.trim() !== '');
-    const colors = ['bg-red-800', 'bg-blue-800', 'bg-emerald-800', 'bg-amber-800', 'bg-purple-800', 'bg-stone-800'];
-    
-    for (const line of lines) {
-      const parts = line.split('-').map(p => p.trim());
-      const title = parts[0] || 'Bilinmeyen Kitap';
-      const author = parts[1] || 'Bilinmeyen Yazar';
-      const randomColor = colors[Math.floor(Math.random() * colors.length)];
-      
-      const bookData = {
-        title,
-        author,
-        status: 'want-to-read',
-        isFavorite: false,
-        coverColor: randomColor
-      };
-      
-      try {
-        const existingBook = books.find(b => 
-          b.title.toLowerCase() === title.toLowerCase() && 
-          b.author.toLowerCase() === author.toLowerCase()
-        );
-
-        if (existingBook) {
-          const bookRef = doc(db, 'books', existingBook.id);
-          const newQuantity = (existingBook.quantity || 1) + 1;
-          await updateDoc(bookRef, { quantity: newQuantity });
-        } else {
-          if (!user) continue;
-          await addDoc(collection(db, 'books'), {
-            ...bookData,
-            quantity: 1,
-            userId: viewingUserId || user.uid
-          });
-        }
-      } catch (error) {
-        console.error("Toplu kitap eklenirken hata oluştu: ", error);
-      }
+      return 'error';
     }
   };
 
   const addNote = async (content: string, bookId?: string, pageNumber?: number) => {
     try {
-      if (!user) throw new Error('Oturum açılmamış!');
+      if (!targetUserId) throw new Error('Oturum açılmamış!');
       const noteData: any = {
         content,
         isFavoriteQuote: false,
         createdAt: Date.now(),
-        userId: viewingUserId || user.uid
+        userId: targetUserId
       };
       if (bookId) noteData.bookId = bookId;
       if (pageNumber !== undefined) noteData.pageNumber = pageNumber;
@@ -279,11 +362,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const toggleFavoriteBook = async (id: string) => {
     const book = books.find(b => b.id === id);
     if (book) {
-      const bookRef = doc(db, 'books', id);
       try {
-        await updateDoc(bookRef, {
-          isFavorite: !book.isFavorite
-        });
+        await updateDoc(doc(db, 'books', id), { isFavorite: !book.isFavorite });
       } catch (error) {
         console.error("Favori durumu güncellenirken hata oluştu: ", error);
       }
@@ -293,11 +373,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const toggleFavoriteNote = async (id: string) => {
     const note = notes.find(n => n.id === id);
     if (note) {
-      const noteRef = doc(db, 'notes', id);
       try {
-        await updateDoc(noteRef, {
-          isFavoriteQuote: !note.isFavoriteQuote
-        });
+        await updateDoc(doc(db, 'notes', id), { isFavoriteQuote: !note.isFavoriteQuote });
       } catch (error) {
         console.error("Not favori durumu güncellenirken hata oluştu: ", error);
       }
@@ -305,153 +382,154 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const updateBookStatus = async (id: string, status: Book['status']) => {
-    const bookRef = doc(db, 'books', id);
     try {
       const updates: Partial<Book> = { status };
-      
       if (status === 'reading') {
         updates.startDate = Date.now();
       } else if (status === 'completed') {
         updates.endDate = Date.now();
       }
-
-      await updateDoc(bookRef, updates);
+      await updateDoc(doc(db, 'books', id), updates);
     } catch (error) {
       console.error("Kitap durumu güncellenirken hata oluştu: ", error);
     }
   };
 
+  /** undefined verilen alanlar kayıttan silinir (ör. ödünçten geri gelince loanedTo) */
   const updateBook = async (id: string, updates: Partial<Book>) => {
-    const bookRef = doc(db, 'books', id);
+    const payload: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(updates)) {
+      if (key === 'id') continue;
+      payload[key] = value === undefined ? deleteField() : value;
+    }
     try {
-      await updateDoc(bookRef, updates);
+      await updateDoc(doc(db, 'books', id), payload);
     } catch (error) {
       console.error("Kitap bilgileri güncellenirken hata oluştu: ", error);
     }
   };
 
   const deleteBook = async (id: string) => {
-    const { deleteDoc } = await import('firebase/firestore');
-    const bookRef = doc(db, 'books', id);
     try {
-      await deleteDoc(bookRef);
+      await deleteDoc(doc(db, 'books', id));
+      // Silinen kitabı raflardan da çıkar
+      await Promise.all(shelves
+        .filter(s => s.bookIds.includes(id))
+        .map(s => updateDoc(doc(db, 'shelves', s.id), { bookIds: arrayRemove(id) })));
     } catch (error) {
       console.error("Kitap silinirken hata oluştu: ", error);
     }
   };
 
   const updateNote = async (id: string, content: string) => {
-    const noteRef = doc(db, 'notes', id);
     try {
-      await updateDoc(noteRef, { content });
+      await updateDoc(doc(db, 'notes', id), { content });
     } catch (error) {
       console.error("Not güncellenirken hata oluştu: ", error);
     }
   };
 
   const deleteNote = async (id: string) => {
-    const { deleteDoc } = await import('firebase/firestore');
-    const noteRef = doc(db, 'notes', id);
     try {
-      await deleteDoc(noteRef);
+      await deleteDoc(doc(db, 'notes', id));
     } catch (error) {
       console.error("Not silinirken hata oluştu: ", error);
     }
   };
 
-  const addShelf = (name: string, color: string) => {
-    setShelves(prev => {
-      const newShelves = [...prev, {
-        id: 'shelf_' + Date.now().toString(),
+  const addShelf = async (name: string, color: string) => {
+    if (!targetUserId) return;
+    try {
+      await addDoc(collection(db, 'shelves'), {
+        userId: targetUserId,
         name,
         color,
         bookIds: [],
         createdAt: Date.now()
-      }];
-      localStorage.setItem('shelves', JSON.stringify(newShelves));
-      return newShelves;
-    });
-  };
-
-  const deleteShelf = (id: string) => {
-    setShelves(prev => {
-      const newShelves = prev.filter(s => s.id !== id);
-      localStorage.setItem('shelves', JSON.stringify(newShelves));
-      return newShelves;
-    });
-  };
-
-  const toggleBookInShelf = (shelfId: string, bookId: string) => {
-    setShelves(prev => {
-      const newShelves = prev.map(shelf => {
-        if (shelf.id === shelfId) {
-          const hasBook = shelf.bookIds.includes(bookId);
-          return {
-            ...shelf,
-            bookIds: hasBook ? shelf.bookIds.filter(id => id !== bookId) : [...shelf.bookIds, bookId]
-          };
-        }
-        return shelf;
       });
-      localStorage.setItem('shelves', JSON.stringify(newShelves));
-      return newShelves;
-    });
+    } catch (error) {
+      console.error("Raf oluşturulamadı: ", error);
+    }
   };
 
-  const logActivity = (type: ActivityLog['type'], count: number = 1) => {
-    setActivityLogs(prev => {
-      const today = toLocalDateStr(); // YYYY-MM-DD (yerel saat)
-      const existingLogIndex = prev.findIndex(log => log.date === today && log.type === type);
-      
-      let newLogs;
-      if (existingLogIndex >= 0) {
-        newLogs = [...prev];
-        newLogs[existingLogIndex] = {
-          ...newLogs[existingLogIndex],
-          count: newLogs[existingLogIndex].count + count
-        };
-      } else {
-        newLogs = [...prev, {
-          id: 'log_' + Date.now().toString(),
-          date: today,
-          type,
-          count
-        }];
-      }
-      
-      localStorage.setItem('activityLogs', JSON.stringify(newLogs));
-      return newLogs;
-    });
+  const deleteShelf = async (id: string) => {
+    try {
+      await deleteDoc(doc(db, 'shelves', id));
+    } catch (error) {
+      console.error("Raf silinemedi: ", error);
+    }
   };
 
-  const addReadingSession = (sessionData: Omit<ReadingSession, 'id' | 'date'>) => {
-    setReadingSessions(prev => {
-      const today = toLocalDateStr();
-      const newSession: ReadingSession = {
-        ...sessionData,
-        id: 'session_' + Date.now().toString(),
-        date: today
-      };
-      const newSessions = [...prev, newSession];
-      localStorage.setItem('readingSessions', JSON.stringify(newSessions));
-      return newSessions;
-    });
+  const toggleBookInShelf = async (shelfId: string, bookId: string) => {
+    const shelf = shelves.find(s => s.id === shelfId);
+    if (!shelf) return;
+    try {
+      await updateDoc(doc(db, 'shelves', shelfId), {
+        bookIds: shelf.bookIds.includes(bookId) ? arrayRemove(bookId) : arrayUnion(bookId)
+      });
+    } catch (error) {
+      console.error("Raf güncellenemedi: ", error);
+    }
   };
 
-  const updateUserProfile = (profileUpdates: Partial<UserProfile>) => {
-    setUserProfile(prev => {
-      const newProfile = { ...prev, ...profileUpdates };
-      localStorage.setItem('userProfile', JSON.stringify(newProfile));
-      return newProfile;
-    });
+  const logActivity = async (type: ActivityLog['type'], count: number = 1) => {
+    if (!targetUserId || !count) return;
+    const today = toLocalDateStr();
+    const month = monthOf(today);
+    try {
+      await setDoc(doc(db, 'activity', activityDocId(targetUserId, month)), {
+        userId: targetUserId,
+        month,
+        days: { [today]: { [type]: increment(count) } }
+      }, { merge: true });
+    } catch (error) {
+      console.error("Aktivite kaydedilemedi: ", error);
+    }
+  };
+
+  const addReadingSession = async (sessionData: Omit<ReadingSession, 'id' | 'date'>) => {
+    if (!targetUserId) return;
+    const today = toLocalDateStr(sessionData.startTime || Date.now());
+    const month = monthOf(today);
+    const session: ReadingSession = {
+      ...sessionData,
+      id: 'session_' + Date.now().toString(),
+      date: today
+    };
+    try {
+      await setDoc(doc(db, 'activity', activityDocId(targetUserId, month)), {
+        userId: targetUserId,
+        month,
+        sessions: arrayUnion(session)
+      }, { merge: true });
+    } catch (error) {
+      console.error("Okuma oturumu kaydedilemedi: ", error);
+    }
+  };
+
+  const updateUserProfile = async (profileUpdates: Partial<UserProfile>) => {
+    // Profil yalnızca hesabın sahibi tarafından değiştirilebilir
+    if (!user || targetUserId !== user.uid) return;
+    const next = { ...userProfile, ...profileUpdates };
+    try {
+      await setDoc(doc(db, 'users', user.uid), {
+        profile: {
+          name: next.name,
+          yearlyGoal: next.yearlyGoal,
+          joinDate: next.joinDate,
+          avatarUrl: next.avatarUrl ? next.avatarUrl : deleteField(),
+        }
+      }, { merge: true });
+    } catch (error) {
+      console.error("Profil kaydedilemedi: ", error);
+    }
   };
 
   const mergeDuplicates = async () => {
-    const { deleteDoc } = await import('firebase/firestore');
     const groups = new Map<string, Book[]>();
-    
+
     books.forEach(book => {
-      const key = book.isbn ? book.isbn : `${book.title.toLowerCase()}_${book.author.toLowerCase()}`;
+      const key = book.isbn ? cleanIsbn(book.isbn) : `${normalizeTr(book.title)}_${normalizeTr(book.author)}`;
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key)!.push(book);
     });
@@ -461,15 +539,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const sorted = [...group].sort((a, b) => (a.addedAt || 0) - (b.addedAt || 0));
         const primary = sorted[0];
         const duplicates = sorted.slice(1);
-        
         const totalQuantity = group.reduce((sum, b) => sum + (b.quantity || 1), 0);
-        
-        const bookRef = doc(db, 'books', primary.id);
-        await updateDoc(bookRef, { quantity: totalQuantity });
-        
+
+        await updateDoc(doc(db, 'books', primary.id), { quantity: totalQuantity });
         for (const dup of duplicates) {
-          const dupRef = doc(db, 'books', dup.id);
-          await deleteDoc(dupRef);
+          await deleteDoc(doc(db, 'books', dup.id));
         }
       }
     }
@@ -490,13 +564,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
       logout,
       viewingUserId,
       setViewingUserId,
+      targetUserId,
       books,
       notes,
-      stats: defaultStats,
       userProfile,
       shelves,
       activityLogs,
       readingSessions,
+      activityMonths,
       updateUserProfile,
       addShelf,
       deleteShelf,
@@ -505,8 +580,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       addReadingSession,
       theme,
       toggleTheme,
+      findBook,
       addBook,
-      addBooksBulk,
       addNote,
       toggleFavoriteBook,
       toggleFavoriteNote,

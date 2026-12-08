@@ -20,7 +20,15 @@ export interface Book {
   emotion?: string; // Emotion tag (e.g., "Sarsıcı", "İlham Verici")
   quantity?: number; // Aynı kitaptan kaç adet olduğunu tutmak için
   itemType?: 'book' | 'magazine' | 'comic'; // Kayıt tipi (eski kayıtlar undefined kalabilir, book sayılacak)
+  owned?: boolean; // false = istek listesi (henüz alınmadı). Eski kayıtlarda yok = sahip olunan kitap
+  loanedTo?: string; // Ödünç verildiği kişi
+  loanedAt?: number; // Ödünç verildiği tarih (ms)
+  series?: string; // Seri adı, ör. "Yüzüklerin Efendisi"
+  seriesIndex?: number; // Serideki sırası, ör. 2
 }
+
+/** Kitap sahip olunanlar arasında mı (istek listesinde değil mi) */
+export const isOwned = (book: Pick<Book, 'owned'>) => book.owned !== false;
 
 export interface Note {
   id: string;
@@ -65,4 +73,12 @@ export interface ReadingSession {
   endTime: number; // timestamp in ms
   durationMinutes: number;
   bookId?: string;
+}
+
+/** Firestore'da kullanıcı başına ay belgesi: activity/{uid}_{YYYY-MM} */
+export interface ActivityMonthDoc {
+  userId: string;
+  month: string; // YYYY-MM
+  days?: Record<string, Partial<Record<ActivityLog['type'], number>>>;
+  sessions?: ReadingSession[];
 }

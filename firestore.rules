@@ -2,9 +2,10 @@ rules_version = '2';
 
 // Kütüphanem — Firestore güvenlik kuralları
 //
-// Temel ilke: Herkes yalnızca kendi kitaplarını, notlarını ve kullanıcı kaydını
-// görebilir ve değiştirebilir. Yönetici (src/config/admin.ts içindeki e-posta)
-// tüm kullanıcıları listeleyebilir ve onların kütüphanelerini yönetebilir.
+// Temel ilke: Herkes yalnızca kendi kitaplarını, notlarını, raflarını, okuma
+// geçmişini ve kullanıcı kaydını görebilir ve değiştirebilir. Yönetici
+// (src/config/admin.ts içindeki e-posta) tüm kullanıcıları listeleyebilir ve
+// onların kütüphanelerini yönetebilir.
 // Bu dosyada açıkça izin verilmeyen her şey yasaktır.
 
 service cloud.firestore {
@@ -46,7 +47,12 @@ service cloud.firestore {
         && (!('readPages' in data) || data.readPages is number)
         && (!('pageCount' in data) || data.pageCount is number)
         && (!('rating' in data) || (data.rating is number && data.rating >= 0 && data.rating <= 10))
-        && (!('itemType' in data) || data.itemType in ['book', 'magazine', 'comic']);
+        && (!('itemType' in data) || data.itemType in ['book', 'magazine', 'comic'])
+        && (!('owned' in data) || data.owned is bool)
+        && (!('loanedTo' in data) || (data.loanedTo is string && data.loanedTo.size() <= 200))
+        && (!('loanedAt' in data) || data.loanedAt is number)
+        && (!('series' in data) || (data.series is string && data.series.size() <= 200))
+        && (!('seriesIndex' in data) || data.seriesIndex is number);
     }
 
     function isNewBookValid(data) {
@@ -69,8 +75,21 @@ service cloud.firestore {
         && noteFieldsOk(data);
     }
 
+    // Profil: ad, yıllık hedef, katılma tarihi ve isteğe bağlı fotoğraf bağlantısı
+    function profileOk(data) {
+      return !('profile' in data) || (
+        data.profile is map
+        && data.profile.keys().hasOnly(['name', 'yearlyGoal', 'joinDate', 'avatarUrl'])
+        && (!('name' in data.profile) || (data.profile.name is string && data.profile.name.size() <= 100))
+        && (!('yearlyGoal' in data.profile) || (data.profile.yearlyGoal is number && data.profile.yearlyGoal >= 1))
+        && (!('joinDate' in data.profile) || data.profile.joinDate is number)
+        && (!('avatarUrl' in data.profile) || (data.profile.avatarUrl is string && data.profile.avatarUrl.size() <= 2000))
+      );
+    }
+
     // ---- Kullanıcı kayıtları (users/{uid}) ----
-    // Uygulama her girişte kendi belgesine { email, lastLogin } yazar.
+    // Uygulama her girişte kendi belgesine { email, lastLogin } yazar; profil
+    // bilgileri de aynı belgede "profile" alanında durur.
     // Yönetim paneli tüm listeyi okur.
     match /users/{uid} {
       allow get: if isVerified() && (uid == request.auth.uid || isAdmin());
@@ -78,9 +97,10 @@ service cloud.firestore {
 
       allow create, update: if isVerified()
         && uid == request.auth.uid
-        && request.resource.data.keys().hasOnly(['email', 'lastLogin'])
+        && request.resource.data.keys().hasOnly(['email', 'lastLogin', 'profile'])
         && request.resource.data.email == request.auth.token.email
-        && request.resource.data.lastLogin is string;
+        && request.resource.data.lastLogin is string
+        && profileOk(request.resource.data);
 
       allow delete: if false;
     }
@@ -112,6 +132,42 @@ service cloud.firestore {
         && userIdUnchanged()
         && noteFieldsOk(request.resource.data);
 
+      allow delete: if canAccess(resource.data.userId);
+    }
+
+    // ---- Raflar (shelves/{shelfId}) ----
+    function shelfOk(data) {
+      return data.userId is string
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 100
+        && (!('color' in data) || data.color is string)
+        && data.bookIds is list && data.bookIds.size() <= 5000
+        && (!('createdAt' in data) || data.createdAt is number)
+        && data.keys().hasOnly(['userId', 'name', 'color', 'bookIds', 'createdAt']);
+    }
+
+    match /shelves/{shelfId} {
+      allow read: if canAccess(resource.data.userId);
+      allow create: if canAccess(request.resource.data.userId) && shelfOk(request.resource.data);
+      allow update: if canAccess(resource.data.userId) && userIdUnchanged() && shelfOk(request.resource.data);
+      allow delete: if canAccess(resource.data.userId);
+    }
+
+    // ---- Okuma geçmişi (activity/{uid}_{YYYY-MM}) ----
+    // Kullanıcı başına her ay için tek belge: günlük sayaçlar (days) ve odak
+    // zamanlayıcısı oturumları (sessions). Belge adı sahibini ve ayı içerir.
+    function activityOk(docId, data) {
+      return data.userId is string
+        && data.month is string && data.month.matches('^[0-9]{4}-[0-9]{2}$')
+        && docId == data.userId + '_' + data.month
+        && (!('days' in data) || data.days is map)
+        && (!('sessions' in data) || (data.sessions is list && data.sessions.size() <= 3000))
+        && data.keys().hasOnly(['userId', 'month', 'days', 'sessions']);
+    }
+
+    match /activity/{docId} {
+      allow read: if canAccess(resource.data.userId);
+      allow create: if canAccess(request.resource.data.userId) && activityOk(docId, request.resource.data);
+      allow update: if canAccess(resource.data.userId) && userIdUnchanged() && activityOk(docId, request.resource.data);
       allow delete: if canAccess(resource.data.userId);
     }
 
