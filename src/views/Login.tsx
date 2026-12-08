@@ -2,7 +2,12 @@ import React, { useState } from 'react';
 import { BookOpen, Mail, Lock, ArrowRight, AlertCircle, Loader2 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { auth } from '../lib/firebase';
-import { signInWithEmailAndPassword, createUserWithEmailAndPassword, sendEmailVerification } from 'firebase/auth';
+import {
+  signInWithEmailAndPassword, createUserWithEmailAndPassword, sendEmailVerification, sendPasswordResetEmail,
+  setPersistence, browserLocalPersistence, browserSessionPersistence,
+} from 'firebase/auth';
+
+const REMEMBER_KEY = 'rememberMe';
 
 export function Login() {
   const [isLogin, setIsLogin] = useState(true);
@@ -10,13 +15,37 @@ export function Login() {
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [info, setInfo] = useState<string | null>(null);
+  // Varsayılan: hatırla. Ortak bilgisayarda işaret kaldırılırsa tarayıcı kapanınca oturum kapanır.
+  const [rememberMe, setRememberMe] = useState(() => localStorage.getItem(REMEMBER_KEY) !== 'false');
+
+  const handleForgotPassword = async () => {
+    setError(null);
+    setInfo(null);
+    if (!email.trim()) {
+      setError('Önce e-posta adresini yaz, sonra "Şifremi unuttum"a bas.');
+      return;
+    }
+    try {
+      await sendPasswordResetEmail(auth, email.trim());
+      setInfo('Şifre sıfırlama bağlantısı e-postana gönderildi (spam klasörüne de bak).');
+    } catch (err: any) {
+      console.error(err);
+      setError(err.code === 'auth/invalid-email' ? 'E-posta adresi geçersiz.' : 'Bağlantı gönderilemedi. Biraz sonra tekrar dene.');
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setInfo(null);
     setLoading(true);
 
     try {
+      // Beni hatırla: oturum bu cihazda kalıcı olarak saklanır (çıkış yapana kadar).
+      // İşaretsizse yalnızca bu sekme/tarayıcı oturumu boyunca açık kalır.
+      localStorage.setItem(REMEMBER_KEY, String(rememberMe));
+      await setPersistence(auth, rememberMe ? browserLocalPersistence : browserSessionPersistence);
       if (isLogin) {
         await signInWithEmailAndPassword(auth, email, password);
       } else {
@@ -31,6 +60,8 @@ export function Login() {
         setError('Bu e-posta adresi zaten kullanımda.');
       } else if (err.code === 'auth/weak-password') {
         setError('Şifre en az 6 karakter olmalıdır.');
+      } else if (err.code === 'auth/too-many-requests') {
+        setError('Çok fazla deneme yapıldı. Birkaç dakika sonra tekrar dene.');
       } else {
         setError('Bir hata oluştu. Lütfen tekrar deneyin.');
       }
@@ -95,6 +126,8 @@ export function Login() {
                 </div>
                 <input
                   type="email"
+                  name="email"
+                  autoComplete="username"
                   required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
@@ -109,6 +142,8 @@ export function Login() {
                 </div>
                 <input
                   type="password"
+                  name="password"
+                  autoComplete={isLogin ? 'current-password' : 'new-password'}
                   required
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
@@ -117,6 +152,31 @@ export function Login() {
                 />
               </div>
             </div>
+
+            {isLogin && (
+              <div className="flex items-center justify-between gap-3 -mt-2">
+                <label className="flex items-center gap-2 text-sm text-stone-600 dark:text-stone-400 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={rememberMe}
+                    onChange={(e) => setRememberMe(e.target.checked)}
+                    className="w-4 h-4 accent-amber-500"
+                  />
+                  Beni hatırla
+                </label>
+                <button
+                  type="button"
+                  onClick={handleForgotPassword}
+                  className="text-sm text-amber-600 dark:text-amber-400 hover:underline"
+                >
+                  Şifremi unuttum
+                </button>
+              </div>
+            )}
+
+            {info && (
+              <p className="text-sm text-emerald-600 dark:text-emerald-400 -mt-2">{info}</p>
+            )}
 
             <button
               type="submit"
