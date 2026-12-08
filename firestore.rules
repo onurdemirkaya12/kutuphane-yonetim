@@ -88,18 +88,25 @@ service cloud.firestore {
     }
 
     // ---- Kullanıcı kayıtları (users/{uid}) ----
-    // Uygulama her girişte kendi belgesine { email, lastLogin } yazar; profil
-    // bilgileri de aynı belgede "profile" alanında durur.
+    // Uygulama her girişte kendi belgesine { email, lastLogin, createdAt,
+    // emailVerified } yazar; profil bilgileri aynı belgede "profile" alanında durur.
+    // E-postasını henüz doğrulamamış hesaplar da kendi kaydını yazabilir (yönetim
+    // panelinde "doğrulanmamış" görünsünler diye), ama profil ve diğer verilere
+    // yalnızca doğrulanmış hesaplar dokunabilir.
     // Yönetim paneli tüm listeyi okur.
     match /users/{uid} {
       allow get: if isVerified() && (uid == request.auth.uid || isAdmin());
       allow list: if isAdmin();
 
-      allow create, update: if isVerified()
+      allow create, update: if request.auth != null
         && uid == request.auth.uid
-        && request.resource.data.keys().hasOnly(['email', 'lastLogin', 'profile'])
+        && request.resource.data.keys().hasOnly(['email', 'lastLogin', 'createdAt', 'emailVerified', 'profile'])
         && request.resource.data.email == request.auth.token.email
         && request.resource.data.lastLogin is string
+        && (!('createdAt' in request.resource.data) || request.resource.data.createdAt is string)
+        && (!('emailVerified' in request.resource.data)
+            || request.resource.data.emailVerified == (request.auth.token.email_verified == true))
+        && (!('profile' in request.resource.data) || isVerified())
         && profileOk(request.resource.data);
 
       allow delete: if false;

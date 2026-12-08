@@ -21,6 +21,8 @@ interface AppContextType {
   setViewingUserId: (id: string | null) => void;
   /** Şu an görüntülenen kütüphanenin sahibi (kendi hesabın ya da yöneticinin baktığı kullanıcı) */
   targetUserId: string | null;
+  /** Görüntülenen kütüphane sahibinin e-postası (yönetici başkasına bakarken gösterilir) */
+  targetEmail: string | null;
   books: Book[];
   notes: Note[];
   userProfile: UserProfile;
@@ -156,6 +158,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [notes, setNotes] = useState<Note[]>([]);
   const [theme, setTheme] = useState<Theme>('light');
   const [profileData, setProfileData] = useState<Partial<UserProfile> | null>(null);
+  const [targetEmail, setTargetEmail] = useState<string | null>(null);
   const [shelves, setShelves] = useState<Shelf[]>([]);
   const [activityMonths, setActivityMonths] = useState<ActivityMonthDoc[]>([]);
 
@@ -206,11 +209,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setUser(currentUser);
       setAuthLoading(false);
 
-      if (currentUser && currentUser.emailVerified) {
+      // Kullanıcı kaydı e-postası doğrulanmamış hesaplar için de tutulur;
+      // böylece yönetim panelinde "doğrulanmamış" olarak görünürler.
+      if (currentUser && currentUser.email) {
         try {
+          const created = Date.parse(currentUser.metadata.creationTime || '');
           await setDoc(doc(db, 'users', currentUser.uid), {
             email: currentUser.email,
-            lastLogin: new Date().toISOString()
+            lastLogin: new Date().toISOString(),
+            emailVerified: currentUser.emailVerified,
+            ...(Number.isFinite(created) ? { createdAt: new Date(created).toISOString() } : {}),
           }, { merge: true });
         } catch (e) {
           console.error("Error saving user data:", e);
@@ -232,12 +240,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   // Firebase Realtime Listeners
   useEffect(() => {
-    if (!user || !targetUserId) {
+    if (!user || !user.emailVerified || !targetUserId) {
       setBooks([]);
       setNotes([]);
       setShelves([]);
       setActivityMonths([]);
       setProfileData(null);
+      setTargetEmail(null);
       return;
     }
 
@@ -266,6 +275,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
       onSnapshot(doc(db, 'users', targetUserId), (snapshot) => {
         setProfileData((snapshot.data()?.profile as Partial<UserProfile>) || null);
+        setTargetEmail((snapshot.data()?.email as string) || null);
       }, onError('Profil')),
     ];
 
@@ -472,13 +482,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   };
 
+  // Odak zamanlayıcısı ve okuma kayıtları her zaman giriş yapan kişinin kendi
+  // hesabına yazılır (yönetici başkasının kütüphanesine bakarken bile).
   const logActivity = async (type: ActivityLog['type'], count: number = 1) => {
-    if (!targetUserId || !count) return;
+    const ownerId = user?.uid;
+    if (!ownerId || !count) return;
     const today = toLocalDateStr();
     const month = monthOf(today);
     try {
-      await setDoc(doc(db, 'activity', activityDocId(targetUserId, month)), {
-        userId: targetUserId,
+      await setDoc(doc(db, 'activity', activityDocId(ownerId, month)), {
+        userId: ownerId,
         month,
         days: { [today]: { [type]: increment(count) } }
       }, { merge: true });
@@ -488,7 +501,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const addReadingSession = async (sessionData: Omit<ReadingSession, 'id' | 'date'>) => {
-    if (!targetUserId) return;
+    const ownerId = user?.uid;
+    if (!ownerId) return;
     const today = toLocalDateStr(sessionData.startTime || Date.now());
     const month = monthOf(today);
     const session: ReadingSession = {
@@ -497,8 +511,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       date: today
     };
     try {
-      await setDoc(doc(db, 'activity', activityDocId(targetUserId, month)), {
-        userId: targetUserId,
+      await setDoc(doc(db, 'activity', activityDocId(ownerId, month)), {
+        userId: ownerId,
         month,
         sessions: arrayUnion(session)
       }, { merge: true });
@@ -565,6 +579,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       viewingUserId,
       setViewingUserId,
       targetUserId,
+      targetEmail,
       books,
       notes,
       userProfile,

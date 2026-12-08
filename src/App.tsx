@@ -9,11 +9,11 @@ import { Admin } from './views/Admin';
 import { Login } from './views/Login';
 import { FocusTimer } from './components/FocusTimer';
 import { AnimatePresence, motion } from 'motion/react';
-import { Loader2, MailWarning, LogOut, Send } from 'lucide-react';
+import { Loader2, MailWarning, LogOut, Send, Eye, Undo2 } from 'lucide-react';
 import { sendEmailVerification } from 'firebase/auth';
 
 function AppContent() {
-  const { user, authLoading, logout } = useAppContext();
+  const { user, authLoading, logout, viewingUserId, setViewingUserId, targetEmail } = useAppContext();
   const [currentView, setCurrentView] = React.useState<ViewType>('overview');
   const [resending, setResending] = React.useState(false);
   const [resendMessage, setResendMessage] = React.useState('');
@@ -90,6 +90,23 @@ function AppContent() {
       <Sidebar currentView={currentView} onChangeView={setCurrentView} />
       
       <main className="flex-1 overflow-y-auto relative bg-transparent pt-[env(safe-area-inset-top)] pb-[calc(4rem+env(safe-area-inset-bottom))] md:pb-0">
+        {/* Yönetici başka bir kullanıcının kütüphanesine bakarken her sayfada görünür */}
+        {viewingUserId && (
+          <div className="sticky top-0 z-30 bg-amber-500 text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-md">
+            <span className="flex items-center gap-2 text-sm font-medium min-w-0">
+              <Eye size={16} className="shrink-0" />
+              <span>
+                <strong>{targetEmail || 'Başka bir kullanıcı'}</strong> kütüphanesine bakıyorsun. Yaptığın değişiklikler onun hesabına kaydedilir.
+              </span>
+            </span>
+            <button
+              onClick={() => { setViewingUserId(null); setCurrentView('admin'); }}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-white/20 hover:bg-white/30 rounded-lg text-sm font-semibold transition-colors shrink-0"
+            >
+              <Undo2 size={14} /> Kendi kütüphaneme dön
+            </button>
+          </div>
+        )}
         <AnimatePresence mode="wait">
           <motion.div
             key={currentView}
@@ -108,7 +125,8 @@ function AppContent() {
         </AnimatePresence>
       </main>
       
-      <FocusTimer />
+      {/* Zamanlayıcı yalnızca kendi kütüphanende: başkasının kitabının sayfa ilerlemesini değiştirmesin */}
+      {!viewingUserId && <FocusTimer />}
     </div>
   );
 }
