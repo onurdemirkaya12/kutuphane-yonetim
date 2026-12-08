@@ -2,7 +2,7 @@
 // güvenlik kurallarındaki yönetici yetkisine dayanır; ücretli bir servis gerekmez.
 
 import {
-  collection, doc, getDoc, getDocs, getCountFromServer, query, where, writeBatch,
+  collection, deleteDoc, doc, getDoc, getDocs, getCountFromServer, query, where, writeBatch,
 } from 'firebase/firestore';
 import { db } from './firebase';
 import { Book, Note, Shelf, UserProfile, ActivityMonthDoc } from '../types';
@@ -43,6 +43,15 @@ export async function fetchUserBackup(uid: string): Promise<BackupFile> {
     shelves: shelves.docs.map(d => ({ id: d.id, ...d.data() }) as Shelf),
     activityMonths: activity.docs.map(d => d.data() as ActivityMonthDoc),
   });
+}
+
+/**
+ * Kullanıcının kaydını (users/{uid}) siler; yönetim panelindeki listeden kalkar.
+ * Kitapları, notları ve giriş hesabı etkilenmez. Hesap hâlâ varsa ve kişi tekrar
+ * giriş yaparsa kayıt yeniden oluşur.
+ */
+export async function removeUserRecord(uid: string): Promise<void> {
+  await deleteDoc(doc(db, 'users', uid));
 }
 
 /**

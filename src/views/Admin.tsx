@@ -3,10 +3,10 @@ import { collection, getDocs } from 'firebase/firestore';
 import { sendPasswordResetEmail } from 'firebase/auth';
 import { auth, db } from '../lib/firebase';
 import { useAppContext } from '../context/AppContext';
-import { Users, Eye, LogOut, Search, RefreshCw, KeyRound, Download, Trash2, Loader2, ShieldCheck, MailWarning, BookOpen, StickyNote } from 'lucide-react';
+import { Users, Eye, LogOut, Search, RefreshCw, KeyRound, Download, Trash2, Loader2, ShieldCheck, MailWarning, BookOpen, StickyNote, UserX } from 'lucide-react';
 import { ADMIN_EMAIL } from '../config/admin';
 import { downloadBlob, normalizeTr, toLocalDateStr } from '../lib/utils';
-import { fetchUserCounts, fetchUserBackup, deleteUserData } from '../lib/adminTools';
+import { fetchUserCounts, fetchUserBackup, deleteUserData, removeUserRecord } from '../lib/adminTools';
 
 interface UserData {
   id: string;
@@ -145,6 +145,28 @@ export function Admin({ onChangeView }: { onChangeView?: (view: 'overview' | 'li
     });
   };
 
+  const handleRemove = (u: UserData) => {
+    const c = counts[u.id];
+    const hasData = !!c && (c.books > 0 || c.notes > 0);
+    const ok = window.confirm(
+      `${u.email} yönetim panelindeki listeden kaldırılsın mı?
+
+` +
+      `Bu, giriş hesabı Firebase Console'dan silinmiş kullanıcıları listeden temizlemek içindir. ` +
+      `Giriş hesabı hâlâ duruyorsa ve kişi tekrar giriş yaparsa listede yeniden görünür.` +
+      (hasData ? `
+
+DİKKAT: Bu kullanıcının ${c.books} kitabı ve ${c.notes} notu var; bunlar silinmez. Onları da silmek istiyorsan önce "Verilerini Sil" butonunu kullan.` : '')
+    );
+    if (!ok) return;
+    run(`remove:${u.id}`, async () => {
+      await removeUserRecord(u.id);
+      if (viewingUserId === u.id) setViewingUserId(null);
+      setUsers(prev => prev.filter(x => x.id !== u.id));
+      setMessage({ ok: true, text: `${u.email} listeden kaldırıldı.` });
+    });
+  };
+
   const iconBtn = "flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors disabled:opacity-50 whitespace-nowrap";
 
   return (
@@ -267,6 +289,9 @@ export function Admin({ onChangeView }: { onChangeView?: (view: 'overview' | 'li
                         <button onClick={() => handleDelete(u)} disabled={!!busy} className={`${iconBtn} bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-900/40`} title="Kullanıcının tüm verisini sil">
                           {isBusy('delete') ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />} Verilerini Sil
                         </button>
+                        <button onClick={() => handleRemove(u)} disabled={!!busy} className={`${iconBtn} bg-stone-100 dark:bg-white/5 text-stone-700 dark:text-stone-300 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-900/20 dark:hover:text-red-400`} title="Kullanıcıyı bu listeden kaldır (giriş hesabı silinmez)">
+                          {isBusy('remove') ? <Loader2 size={14} className="animate-spin" /> : <UserX size={14} />} Listeden Kaldır
+                        </button>
                       </div>
                     )}
                   </div>
@@ -278,7 +303,7 @@ export function Admin({ onChangeView }: { onChangeView?: (view: 'overview' | 'li
 
         <p className="text-xs text-stone-400 dark:text-stone-500 mt-6">
           Bir kullanıcının giriş hesabını silmek veya dondurmak için: Firebase Console → Authentication → Users → kullanıcının satırındaki menü.
-          Bu işlemler ücretsiz planda yalnızca oradan yapılabilir.
+          Bu işlemler ücretsiz planda yalnızca oradan yapılabilir. Hesabı oradan sildikten sonra burada "Listeden Kaldır" ile kaydını da temizleyebilirsin.
         </p>
       </div>
     </div>

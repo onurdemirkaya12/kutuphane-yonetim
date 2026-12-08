@@ -109,7 +109,9 @@ service cloud.firestore {
         && (!('profile' in request.resource.data) || isVerified())
         && profileOk(request.resource.data);
 
-      allow delete: if false;
+      // Yönetici başka bir kullanıcının kaydını listeden kaldırabilir (ör. hesabı
+      // Firebase Console'dan silindikten sonra). Kendi kaydını silemez.
+      allow delete: if isAdmin() && uid != request.auth.uid;
     }
 
     // ---- Kitaplar (books/{bookId}) ----
