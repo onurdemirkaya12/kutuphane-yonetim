@@ -116,6 +116,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
   // Auth Listener
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
+      // E-posta yeni doğrulandıysa oturum anahtarı hâlâ eski "doğrulanmamış"
+      // bilgisini taşıyabilir; Firestore kuralları email_verified istediği için
+      // veri dinleyicileri başlamadan önce anahtarı yenile.
+      if (currentUser && currentUser.emailVerified) {
+        try {
+          const tokenResult = await currentUser.getIdTokenResult();
+          if (tokenResult.claims.email_verified !== true) {
+            await currentUser.getIdToken(true);
+          }
+        } catch (e) {
+          console.error("Oturum anahtarı yenilenemedi:", e);
+        }
+      }
+
       setUser(currentUser);
       setAuthLoading(false);
 

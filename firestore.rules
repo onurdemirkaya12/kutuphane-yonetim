@@ -1,0 +1,120 @@
+rules_version = '2';
+
+// Kütüphanem — Firestore güvenlik kuralları
+//
+// Temel ilke: Herkes yalnızca kendi kitaplarını, notlarını ve kullanıcı kaydını
+// görebilir ve değiştirebilir. Yönetici (src/config/admin.ts içindeki e-posta)
+// tüm kullanıcıları listeleyebilir ve onların kütüphanelerini yönetebilir.
+// Bu dosyada açıkça izin verilmeyen her şey yasaktır.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---- Yardımcı fonksiyonlar ----
+
+    // Giriş yapmış ve e-postasını doğrulamış kullanıcı
+    function isVerified() {
+      return request.auth != null
+        && request.auth.token.email_verified == true;
+    }
+
+    // Yönetici: src/config/admin.ts içindeki ADMIN_EMAIL ile aynı olmalı
+    function isAdmin() {
+      return isVerified()
+        && request.auth.token.email == 'onurdemirkaya12@gmail.com';
+    }
+
+    // Belge sahibi mi (ya da yönetici mi)
+    function canAccess(ownerId) {
+      return isVerified() && (ownerId == request.auth.uid || isAdmin());
+    }
+
+    // Güncellemede userId alanı değiştirilemez (başkasının hesabına taşınamaz)
+    function userIdUnchanged() {
+      return request.resource.data.userId == resource.data.userId;
+    }
+
+    // Alan tipi denetimleri: alan varsa doğru tipte olmalı.
+    // (Eski sürümlerde oluşturulmuş eksik alanlı kayıtlar güncellenebilsin diye
+    // alanların varlığı yalnızca yeni kayıt oluştururken zorunlu tutulur.)
+    function bookFieldsOk(data) {
+      return (!('title' in data) || (data.title is string && data.title.size() > 0))
+        && (!('author' in data) || data.author is string)
+        && (!('status' in data) || data.status in ['reading', 'completed', 'want-to-read'])
+        && (!('isFavorite' in data) || data.isFavorite is bool)
+        && (!('quantity' in data) || (data.quantity is int && data.quantity >= 1))
+        && (!('readPages' in data) || data.readPages is number)
+        && (!('pageCount' in data) || data.pageCount is number)
+        && (!('rating' in data) || (data.rating is number && data.rating >= 0 && data.rating <= 10))
+        && (!('itemType' in data) || data.itemType in ['book', 'magazine', 'comic']);
+    }
+
+    function isNewBookValid(data) {
+      return data.userId is string
+        && data.keys().hasAll(['title', 'author', 'status', 'isFavorite'])
+        && bookFieldsOk(data);
+    }
+
+    function noteFieldsOk(data) {
+      return (!('content' in data) || data.content is string)
+        && (!('isFavoriteQuote' in data) || data.isFavoriteQuote is bool)
+        && (!('createdAt' in data) || data.createdAt is number)
+        && (!('bookId' in data) || data.bookId is string)
+        && (!('pageNumber' in data) || data.pageNumber is number);
+    }
+
+    function isNewNoteValid(data) {
+      return data.userId is string
+        && data.keys().hasAll(['content', 'isFavoriteQuote', 'createdAt'])
+        && noteFieldsOk(data);
+    }
+
+    // ---- Kullanıcı kayıtları (users/{uid}) ----
+    // Uygulama her girişte kendi belgesine { email, lastLogin } yazar.
+    // Yönetim paneli tüm listeyi okur.
+    match /users/{uid} {
+      allow get: if isVerified() && (uid == request.auth.uid || isAdmin());
+      allow list: if isAdmin();
+
+      allow create, update: if isVerified()
+        && uid == request.auth.uid
+        && request.resource.data.keys().hasOnly(['email', 'lastLogin'])
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.lastLogin is string;
+
+      allow delete: if false;
+    }
+
+    // ---- Kitaplar (books/{bookId}) ----
+    // Uygulama where('userId', '==', ...) sorgusuyla okur; kural bu sorguyu
+    // yalnızca kendi userId'si (ya da yönetici için herhangi biri) ile kabul eder.
+    match /books/{bookId} {
+      allow read: if canAccess(resource.data.userId);
+
+      allow create: if canAccess(request.resource.data.userId)
+        && isNewBookValid(request.resource.data);
+
+      allow update: if canAccess(resource.data.userId)
+        && userIdUnchanged()
+        && bookFieldsOk(request.resource.data);
+
+      allow delete: if canAccess(resource.data.userId);
+    }
+
+    // ---- Notlar (notes/{noteId}) ----
+    match /notes/{noteId} {
+      allow read: if canAccess(resource.data.userId);
+
+      allow create: if canAccess(request.resource.data.userId)
+        && isNewNoteValid(request.resource.data);
+
+      allow update: if canAccess(resource.data.userId)
+        && userIdUnchanged()
+        && noteFieldsOk(request.resource.data);
+
+      allow delete: if canAccess(resource.data.userId);
+    }
+
+    // Diğer tüm koleksiyonlar varsayılan olarak kapalıdır.
+  }
+}
