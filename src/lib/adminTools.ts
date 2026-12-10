@@ -6,6 +6,7 @@ import {
 } from 'firebase/firestore';
 import { db } from './firebase';
 import { Book, Note, Shelf, UserProfile, ActivityMonthDoc } from '../types';
+import { DEFAULT_DAILY_GOAL } from './habits';
 import { buildBackup, BackupFile } from './dataTransfer';
 
 const USER_COLLECTIONS = ['books', 'notes', 'shelves', 'activity'] as const;
@@ -36,6 +37,8 @@ export async function fetchUserBackup(uid: string): Promise<BackupFile> {
       name: p.name || 'Kitap Kurdu',
       yearlyGoal: Number(p.yearlyGoal) || 50,
       joinDate: Number(p.joinDate) || 0,
+      dailyGoal: Number(p.dailyGoal) || DEFAULT_DAILY_GOAL,
+      dailyGoalType: p.dailyGoalType === 'minutes' ? 'minutes' : 'pages',
       ...(p.avatarUrl ? { avatarUrl: p.avatarUrl } : {}),
     },
     books: books.docs.map(d => ({ id: d.id, ...d.data() }) as Book),

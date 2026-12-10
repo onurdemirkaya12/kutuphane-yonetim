@@ -1,14 +1,20 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { toLocalDateStr } from '../lib/utils';
-import { BookOpen, Star, CheckCircle2, TrendingUp, Quote, Clock, Activity, Target, Flame, Award, ChevronRight, X, Shuffle } from 'lucide-react';
+import { BookOpen, Star, CheckCircle2, TrendingUp, Quote, Clock, Activity, Target, Flame, Award, ChevronRight, X, Shuffle, Sparkles } from 'lucide-react';
 import { useAppContext } from '../context/AppContext';
 import { isOwned } from '../types';
 import { CurrentlyReadingCard, FinishSnapshot } from '../components/CurrentlyReadingCard';
+import { HabitCard } from '../components/HabitCard';
+import { addDays, formatDay, readingByDay, yearlyPaceText } from '../lib/habits';
+import { useToday } from '../hooks/useToday';
+import { YearRecapModal } from '../components/YearRecapModal';
+import { featuredRecapYear, finishYear } from '../lib/yearRecap';
 import { motion, AnimatePresence } from 'motion/react';
 import { BarChart, Bar, PieChart, Pie, Cell, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, ResponsiveContainer, Legend } from 'recharts';
 
 export function Overview() {
-  const { books, notes, theme, updateBook, updateBookStatus, readingSessions, userProfile, updateUserProfile } = useAppContext();
+  const { books, notes, theme, updateBook, updateBookStatus, logPages, activityLogs, readingSessions, userProfile, updateUserProfile } = useAppContext();
+  const today = useToday();
 
   // --- 1. Dinamik İstatistikler ve Trend ---
   const currentYear = new Date().getFullYear();
@@ -65,6 +71,11 @@ export function Overview() {
   const goalProgress = Math.min((completedThisYear / readingGoal) * 100, 100);
   const goalStrokeDashoffset = 283 - (283 * goalProgress) / 100; // 283 is approx 2 * pi * r (r=45)
 
+  // Yıl özeti Aralık ve Ocak'ta burada öne çıkar; her zaman Profil sayfasından açılabilir
+  const recapYear = featuredRecapYear(today);
+  const recapCount = recapYear === null ? 0 : books.filter(b => finishYear(b) === recapYear).length;
+  const [showRecap, setShowRecap] = useState(false);
+
   // --- 3. Akıllı Canlı Durum Afişi ---
   const currentlyReading = books.filter(b => b.status === 'reading');
   const activeBook = currentlyReading[0];
@@ -80,6 +91,7 @@ export function Overview() {
     if (!undo) return;
     const snap = undo;
     setUndo(null);
+    if (snap.logged) logPages(-snap.logged.pages, snap.id, snap.logged.date);
     // undefined verilen alanlar kayıttan silinir: kitap tam olarak eski hâline döner
     await updateBook(snap.id, { status: 'reading', readPages: snap.readPages, endDate: snap.endDate, rating: snap.rating });
   };
@@ -119,34 +131,26 @@ export function Overview() {
   const masterpieces = books.filter(b => b.isFavorite || (b.rating || 0) >= 9).slice(0, 10);
 
   // --- 5. Okuma Isı Haritası (Activity Heatmap) ---
-  const heatmapData = useMemo(() => {
-    // Tarihleri yerel saate göre grupla (UTC yüzünden gece kayıtları önceki güne düşüyordu)
-    const counts = new Map<string, number>();
-    const add = (dateStr: string, n: number) => counts.set(dateStr, (counts.get(dateStr) || 0) + n);
-    books.forEach(b => {
-      if (b.addedAt) add(toLocalDateStr(b.addedAt), 1);
-      if (b.endDate) add(toLocalDateStr(b.endDate), 2);
-    });
-    notes.forEach(n => { if (n.createdAt) add(toLocalDateStr(n.createdAt), 1); });
-    // Odak seansları ve sayfa kayıtları da seriye dahil
-    (Array.isArray(readingSessions) ? readingSessions : []).forEach(s => add(s.date, 1));
+  // Yalnızca gerçekten okunan günler: sayfa girilen ya da zamanlayıcıyla okunan.
+  // (Önceden kitap eklemek ve not almak da okuma günü gibi görünüyordu.)
+  const readingDays = useMemo(() => readingByDay(activityLogs), [activityLogs]);
+  const { dailyGoal, dailyGoalType } = userProfile;
+  const heatmapData = useMemo(() => Array.from({ length: 28 }, (_, i) => {
+    const date = addDays(today, i - 27);
+    const day = readingDays.get(date);
+    if (!day) return { date, level: 0, label: 'okuma kaydı yok' };
+    const ratio = day[dailyGoalType] / dailyGoal;
+    return {
+      date,
+      level: ratio >= 1 ? 3 : ratio >= 0.5 ? 2 : 1,
+      label: [day.pages && `${day.pages} sayfa`, day.minutes && `${day.minutes} dk`].filter(Boolean).join(', '),
+    };
+  }), [readingDays, today, dailyGoal, dailyGoalType]);
 
-    const days = [];
-    const today = new Date();
-    today.setHours(0,0,0,0);
-    for (let i = 27; i >= 0; i--) {
-      const d = new Date(today);
-      d.setDate(d.getDate() - i);
-      const dayStr = toLocalDateStr(d);
-      days.push({ date: d, count: counts.get(dayStr) || 0, dateStr: dayStr });
-    }
-    return days;
-  }, [books, notes, readingSessions]);
-
-  const getHeatmapColor = (count: number) => {
-    if (count === 0) return theme === 'dark' ? 'bg-stone-800/50' : 'bg-stone-100';
-    if (count === 1) return 'bg-emerald-300 dark:bg-emerald-900/60';
-    if (count === 2) return 'bg-emerald-400 dark:bg-emerald-700/80';
+  const getHeatmapColor = (level: number) => {
+    if (level === 0) return theme === 'dark' ? 'bg-stone-800/50' : 'bg-stone-100';
+    if (level === 1) return 'bg-emerald-300 dark:bg-emerald-900/60';
+    if (level === 2) return 'bg-emerald-400 dark:bg-emerald-700/80';
     return 'bg-emerald-500 dark:bg-emerald-500';
   };
 
@@ -243,6 +247,23 @@ export function Overview() {
         </div>
       </motion.div>
 
+      <HabitCard days={readingDays} today={today} />
+
+      {recapYear !== null && recapCount > 0 && (
+        <button
+          onClick={() => setShowRecap(true)}
+          className="w-full glass-panel rounded-3xl p-5 sm:px-8 flex items-center gap-4 text-left group"
+        >
+          <span className="p-3 rounded-2xl bg-amber-500/10 text-amber-500 shrink-0"><Sparkles size={24} /></span>
+          <span className="flex-1 min-w-0">
+            <span className="block text-lg font-serif font-semibold text-stone-900 dark:text-stone-100">{recapYear} yıl özetin hazır</span>
+            <span className="block text-sm text-stone-500 dark:text-stone-400">Bitirdiğin {recapCount} kitap tek bir kartta. Aç, istersen paylaş.</span>
+          </span>
+          <ChevronRight size={20} className="text-stone-400 shrink-0 group-hover:translate-x-1 transition-transform" />
+        </button>
+      )}
+      {showRecap && recapYear !== null && <YearRecapModal initialYear={recapYear} onClose={() => setShowRecap(false)} />}
+
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
         
         {/* Sol Kolon */}
@@ -327,7 +348,7 @@ export function Overview() {
           <motion.div className="glass-panel rounded-3xl p-6 sm:p-8">
             <h2 className="text-xl font-serif font-semibold text-stone-900 dark:text-stone-100 mb-6 flex items-center gap-2">
               <Activity size={20} className="text-emerald-500" />
-              Okuma Serisi (Son 28 Gün)
+              Okuduğun Günler (Son 28 Gün)
             </h2>
             <div className="flex gap-2">
               {Array.from({ length: 4 }).map((_, weekIdx) => (
@@ -335,16 +356,17 @@ export function Overview() {
                   {heatmapData.slice(weekIdx * 7, (weekIdx + 1) * 7).map((day, dayIdx) => (
                     <div 
                       key={dayIdx} 
-                      title={`${day.dateStr}: ${day.count} Aktivite`}
-                      className={`w-5 h-5 sm:w-8 sm:h-8 rounded-sm sm:rounded-md transition-colors ${getHeatmapColor(day.count)}`} 
+                      title={`${formatDay(day.date, today)}: ${day.label}`}
+                      className={`w-5 h-5 sm:w-8 sm:h-8 rounded-sm sm:rounded-md transition-colors ${getHeatmapColor(day.level)}`} 
                     />
                   ))}
                 </div>
               ))}
               <div className="flex-1 flex items-end justify-end pb-1 gap-2 text-xs text-stone-500">
-                Az <div className={`w-3 h-3 rounded-sm ${getHeatmapColor(0)}`}/>
+                Yok <div className={`w-3 h-3 rounded-sm ${getHeatmapColor(0)}`}/>
                 <div className={`w-3 h-3 rounded-sm ${getHeatmapColor(1)}`}/>
-                <div className={`w-3 h-3 rounded-sm ${getHeatmapColor(3)}`}/> Çok
+                <div className={`w-3 h-3 rounded-sm ${getHeatmapColor(2)}`}/>
+                <div className={`w-3 h-3 rounded-sm ${getHeatmapColor(3)}`}/> Hedef tamam
               </div>
             </div>
           </motion.div>
@@ -426,7 +448,7 @@ export function Overview() {
             <p className="mt-4 text-sm text-center text-stone-500 dark:text-stone-400">
               {completedThisYear >= readingGoal 
                 ? "İnanılmaz! Hedefine ulaştın! 🏆" 
-                : `Hedefine ulaşmak için ${readingGoal - completedThisYear} kitap kaldı.`}
+                : `Hedefine ulaşmak için ${readingGoal - completedThisYear} kitap kaldı. ${yearlyPaceText(readingGoal - completedThisYear, today)}`}
             </p>
           </motion.div>
 

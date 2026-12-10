@@ -1,7 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { BookOpen, ChevronLeft, ChevronRight, X, CheckCircle2, AlertTriangle } from 'lucide-react';
+import { BookOpen, ChevronLeft, ChevronRight, X, CheckCircle2, AlertTriangle, CalendarCheck } from 'lucide-react';
 import { useAppContext } from '../context/AppContext';
 import { Book } from '../types';
+import { ReadDayPicker, ReadDay, readDayDate } from './ReadDayPicker';
+import { bookPagesByDay, forecastFinish, formatDay } from '../lib/habits';
+import { useToday } from '../hooks/useToday';
 
 /** "Geri al" için kitabın bitirilmeden önceki hâli */
 export interface FinishSnapshot {
@@ -10,6 +13,8 @@ export interface FinishSnapshot {
   readPages?: number;
   endDate?: number;
   rating?: number;
+  /** Bitirirken güne yazılan sayfa; geri alınca o günden düşülür */
+  logged?: { pages: number; date: string };
 }
 
 type Mode = 'idle' | 'progress' | 'pages' | 'finish';
@@ -17,14 +22,15 @@ type Mode = 'idle' | 'progress' | 'pages' | 'finish';
 const MAX_PAGES = 20000;
 
 export function CurrentlyReadingCard({ books, onFinished }: { books: Book[]; onFinished: (snap: FinishSnapshot) => void }) {
-  const { updateBook } = useAppContext();
+  const { updateBook, logPages, activityMonths, userProfile } = useAppContext();
+  const today = useToday();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [mode, setMode] = useState<Mode>('idle');
   const [input, setInput] = useState('');
   const [error, setError] = useState('');
   const [rating, setRating] = useState<number | null>(null);
   const [finishNote, setFinishNote] = useState('');
-  const [saving, setSaving] = useState(false);
+  const [readDay, setReadDay] = useState<ReadDay>('today');
 
   const index = Math.max(0, books.findIndex(b => b.id === selectedId));
   const book = books[index];
@@ -41,6 +47,8 @@ export function CurrentlyReadingCard({ books, onFinished }: { books: Book[]; onF
   const pageCount = book.pageCount && book.pageCount > 0 ? book.pageCount : undefined;
   const readPages = book.readPages || 0;
   const percent = pageCount ? Math.min(100, Math.round((readPages / pageCount) * 100)) : 0;
+  const lowProgress = pageCount ? percent < 90 : false;
+  const remainingPages = pageCount ? Math.max(0, pageCount - readPages) : 0;
 
   const go = (delta: number) => {
     const next = books[(index + delta + books.length) % books.length];
@@ -51,8 +59,11 @@ export function CurrentlyReadingCard({ books, onFinished }: { books: Book[]; onF
     setMode(m);
     setInput(value);
     setError('');
+    setReadDay('today');
     if (m === 'finish') {
       setRating(book.rating ?? null);
+      // Kalan çoksa büyük ihtimalle hepsi bugün okunmadı
+      if (lowProgress) setReadDay('none');
     }
   };
 
@@ -64,14 +75,28 @@ export function CurrentlyReadingCard({ books, onFinished }: { books: Book[]; onF
     return parseInt(t, 10);
   };
 
-  const saveProgress = async () => {
+  // Yazılan sayfa ile kayıtlı sayfa arasındaki fark (geçersiz girişte 0)
+  const inputPages = parseWhole(input);
+  const inputDelta = mode === 'progress' && !Number.isNaN(inputPages) && inputPages <= (pageCount || MAX_PAGES)
+    ? inputPages - readPages
+    : 0;
+
+  const forecast = forecastFinish({
+    remainingPages,
+    bookDays: bookPagesByDay(activityMonths, book.id),
+    today,
+    dailyPagesGoal: userProfile.dailyGoalType === 'pages' ? userProfile.dailyGoal : undefined,
+  });
+
+  // Kayıtların sunucuya ulaşması beklenmez; internet yokken de kart kilitlenmez
+  const saveProgress = () => {
     const n = parseWhole(input);
     if (Number.isNaN(n)) return setError('Geçerli bir sayfa numarası yaz.');
     if (pageCount && n > pageCount) return setError(`Bu kitap ${pageCount} sayfa; en fazla ${pageCount} yazabilirsin.`);
     if (!pageCount && n > MAX_PAGES) return setError('Bu sayı çok büyük görünüyor.');
-    setSaving(true);
-    await updateBook(book.id, { readPages: n });
-    setSaving(false);
+    const date = readDayDate(readDay);
+    if (date) logPages(n - readPages, book.id, date);
+    updateBook(book.id, { readPages: n });
     if (pageCount && n === pageCount) {
       setFinishNote('Son sayfaya geldin!');
       open('finish');
@@ -80,33 +105,32 @@ export function CurrentlyReadingCard({ books, onFinished }: { books: Book[]; onF
     }
   };
 
-  const savePageCount = async () => {
+  const savePageCount = () => {
     const n = parseWhole(input);
     if (Number.isNaN(n) || n < 1) return setError('Sayfa sayısı 1 veya daha büyük olmalı.');
     if (n > MAX_PAGES) return setError('Bu sayı çok büyük görünüyor.');
     if (n < readPages) return setError(`Şu ana kadar ${readPages} sayfa okumuşsun; sayfa sayısı bundan az olamaz.`);
-    setSaving(true);
-    await updateBook(book.id, { pageCount: n });
-    setSaving(false);
+    updateBook(book.id, { pageCount: n });
     close();
   };
 
-  const confirmFinish = async () => {
+  const confirmFinish = () => {
+    const date = readDayDate(readDay);
+    const pages = date ? logPages(remainingPages, book.id, date) : 0;
     const snap: FinishSnapshot = {
       id: book.id,
       title: book.title,
       readPages: book.readPages,
       endDate: book.endDate,
       rating: book.rating,
+      ...(date && pages ? { logged: { pages, date } } : {}),
     };
-    setSaving(true);
-    await updateBook(book.id, {
+    updateBook(book.id, {
       status: 'completed',
       endDate: Date.now(),
       ...(pageCount ? { readPages: pageCount } : {}),
       ...(rating ? { rating } : {}),
     });
-    setSaving(false);
     close();
     setSelectedId(null);
     onFinished(snap);
@@ -127,14 +151,13 @@ export function CurrentlyReadingCard({ books, onFinished }: { books: Book[]; onF
           onKeyDown={(e) => { if (e.key === 'Enter') onSave(); if (e.key === 'Escape') close(); }}
           className="w-24 px-2 py-1.5 bg-black/50 border border-white/20 rounded-lg text-white text-sm focus:outline-none focus:border-amber-400"
         />
-        <button onClick={onSave} disabled={saving} className="px-3 py-1.5 bg-amber-500 text-stone-900 text-sm font-bold rounded-lg hover:bg-amber-400 disabled:opacity-50">Kaydet</button>
+        <button onClick={onSave} className="px-3 py-1.5 bg-amber-500 text-stone-900 text-sm font-bold rounded-lg hover:bg-amber-400">Kaydet</button>
         <button onClick={close} className="px-2 py-1.5 text-stone-400 hover:text-white" aria-label="Vazgeç"><X size={18} /></button>
       </div>
       {error && <p className="text-xs text-red-400 max-w-[260px]">{error}</p>}
+      <ReadDayPicker pages={inputDelta} value={readDay} onChange={setReadDay} onDark />
     </div>
   );
-
-  const lowProgress = pageCount ? percent < 90 : false;
 
   return (
     <div className="flex flex-col gap-5 w-full">
@@ -161,12 +184,23 @@ export function CurrentlyReadingCard({ books, onFinished }: { books: Book[]; onF
             </div>
             <h3 className="font-serif text-2xl font-bold text-white mb-1">{book.title}</h3>
             <p className="text-stone-400 text-sm">{book.author}</p>
+            {forecast && (
+              <p className="text-xs text-stone-300 mt-2 flex items-start gap-1.5">
+                <CalendarCheck size={14} className="text-amber-400 shrink-0 mt-px" />
+                <span>
+                  {forecast.basis === 'pace' ? 'Bu hızla' : 'Günlük hedefinle'} tahmini bitiş:{' '}
+                  <strong className="text-white font-semibold">{formatDay(forecast.date, today)}</strong>
+                  {' '}(günde {forecast.basis === 'pace' ? 'ortalama ' : ''}{Math.max(1, Math.round(forecast.pagesPerDay))} sayfa)
+                </span>
+              </p>
+            )}
           </div>
         </div>
 
         {mode !== 'finish' && (
-          <div className="flex items-center gap-4 bg-white/5 p-3 rounded-xl border border-white/10 shrink-0">
-            <div className="text-right">
+          // Giriş kutusu açıkken telefonda alt alta dizilir; yan yana sığmıyor
+          <div className={`flex gap-4 bg-white/5 p-3 rounded-xl border border-white/10 shrink-0 ${mode === 'idle' ? 'items-center' : 'flex-col sm:flex-row sm:items-center'}`}>
+            <div className={mode === 'idle' ? 'text-right' : 'flex items-baseline gap-3 sm:block sm:text-right'}>
               <div className="text-2xl font-bold text-amber-400">{pageCount ? `%${percent}` : '—'}</div>
               <div className="text-xs text-stone-400">
                 {pageCount ? (
@@ -180,7 +214,7 @@ export function CurrentlyReadingCard({ books, onFinished }: { books: Book[]; onF
                 )}
               </div>
             </div>
-            <div className="h-10 w-px bg-white/10 mx-2" />
+            <div className={`h-10 w-px bg-white/10 mx-2 ${mode === 'idle' ? '' : 'hidden sm:block'}`} />
             {mode === 'idle' && (
               <div className="flex flex-col gap-2">
                 <button onClick={() => open('progress', readPages ? String(readPages) : '')} className="px-4 py-1.5 bg-white/10 hover:bg-white/20 text-sm font-medium rounded-lg transition-colors">İlerlemeyi Güncelle</button>
@@ -211,6 +245,8 @@ export function CurrentlyReadingCard({ books, onFinished }: { books: Book[]; onF
             )}
           </div>
 
+          <ReadDayPicker pages={remainingPages} value={readDay} onChange={setReadDay} onDark />
+
           <div>
             <p className="text-xs uppercase tracking-wider text-stone-400 font-semibold mb-2">Puanın (isteğe bağlı)</p>
             <div className="flex flex-wrap gap-1.5">
@@ -228,8 +264,8 @@ export function CurrentlyReadingCard({ books, onFinished }: { books: Book[]; onF
           </div>
 
           <div className="flex flex-wrap gap-2">
-            <button onClick={confirmFinish} disabled={saving} className="px-4 py-2 bg-emerald-500 text-white text-sm font-semibold rounded-lg hover:bg-emerald-600 disabled:opacity-50">Evet, bitirdim</button>
-            <button onClick={close} disabled={saving} className="px-4 py-2 bg-white/10 text-stone-200 text-sm font-medium rounded-lg hover:bg-white/20">Henüz bitmedi</button>
+            <button onClick={confirmFinish} className="px-4 py-2 bg-emerald-500 text-white text-sm font-semibold rounded-lg hover:bg-emerald-600">Evet, bitirdim</button>
+            <button onClick={close} className="px-4 py-2 bg-white/10 text-stone-200 text-sm font-medium rounded-lg hover:bg-white/20">Henüz bitmedi</button>
           </div>
         </div>
       )}

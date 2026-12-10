@@ -5,6 +5,7 @@ import { collection, doc, writeBatch, type DocumentReference } from 'firebase/fi
 import { db } from './firebase';
 import { Book, Note, Shelf, UserProfile, ActivityMonthDoc } from '../types';
 import { toLocalDateStr } from './utils';
+import { MAX_DAILY_GOAL } from './habits';
 
 const BACKUP_APP = 'kutuphane-yonetim';
 const BACKUP_VERSION = 1;
@@ -182,6 +183,9 @@ export async function restoreBackup(file: unknown, uid: string, opts: { includeP
         yearlyGoal: Math.max(1, Number(p.yearlyGoal) || 50),
         joinDate: isFiniteNumber(p.joinDate) ? p.joinDate : Date.now(),
         ...(typeof p.avatarUrl === 'string' && p.avatarUrl ? { avatarUrl: p.avatarUrl } : {}),
+        // Eski yedeklerde günlük hedef yoktur; o zaman hesaptaki hedef korunur
+        ...(isFiniteNumber(p.dailyGoal) ? { dailyGoal: Math.min(MAX_DAILY_GOAL, Math.max(1, Math.round(p.dailyGoal))) } : {}),
+        ...(p.dailyGoalType === 'pages' || p.dailyGoalType === 'minutes' ? { dailyGoalType: p.dailyGoalType } : {}),
       },
     });
   }

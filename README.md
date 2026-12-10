@@ -22,6 +22,9 @@ Kişisel kütüphane, okuma takibi ve not alma uygulaması. Tamamen ücretsiz al
 - Özel raflar, durum (okunacak / okunuyor / okundu), puan, duygu etiketi
 - Notlar ve alıntılar, Genel Bakış'ta **günün alıntısı**
 - Odaklanma zamanlayıcısı, okuma ısı haritası, yıllık hedef
+- **Günlük hedef ve gün serisi** — günde kaç sayfa ya da dakika; 7 günde bir gün kaçırmak seriyi bozmaz
+- **Yıl özeti** — bir yılda okuduklarını gösteren, paylaşılabilir görsel kart (Profil; Aralık ve Ocak'ta Genel Bakış)
+- **Bitiş tahmini** — son iki haftadaki hızına göre kitabın ne zaman biteceği
 - **Yedek indir / yedekten yükle** (JSON) ve **Goodreads'ten içe aktarma** (Profil → Verilerim)
 - Telefona uygulama olarak kurulabilir (PWA); internet yokken de açılır, değişiklikler bağlantı gelince gönderilir
 

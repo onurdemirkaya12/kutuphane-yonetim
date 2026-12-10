@@ -1,15 +1,17 @@
 import React, { useState } from 'react';
-import { User, Award, BookOpen, Target, Settings, CheckCircle2, ChevronRight, Bookmark, Pencil, Camera, Calendar, LogOut, X, Moon, Sun, Sunrise, Coffee, Clock } from 'lucide-react';
+import { User, Award, BookOpen, Target, Settings, CheckCircle2, ChevronRight, Bookmark, Pencil, Camera, Calendar, LogOut, X, Moon, Sun, Sunrise, Coffee, Clock, Sparkles } from 'lucide-react';
 import { useAppContext } from '../context/AppContext';
 import { motion } from 'motion/react';
 import { toLocalDateStr } from '../lib/utils';
 import { DataTools } from '../components/DataTools';
+import { YearRecapModal } from '../components/YearRecapModal';
 
 export function Profile() {
   const { userProfile, updateUserProfile, books, activityLogs, readingSessions, user, logout } = useAppContext();
   const [isEditingGoal, setIsEditingGoal] = useState(false);
   const [tempGoal, setTempGoal] = useState(userProfile.yearlyGoal.toString());
   
+  const [showRecap, setShowRecap] = useState(false);
   const [isEditingName, setIsEditingName] = useState(false);
   const [tempName, setTempName] = useState(userProfile.name);
 
@@ -436,6 +438,20 @@ export function Profile() {
           </div>
         </div>
       </motion.div>
+
+      {/* Yıl Özeti */}
+      <button
+        onClick={() => setShowRecap(true)}
+        className="w-full glass-panel p-6 rounded-3xl flex items-center gap-4 text-left group"
+      >
+        <span className="p-3 rounded-2xl bg-amber-500/10 text-amber-500 shrink-0"><Sparkles size={24} /></span>
+        <span className="flex-1 min-w-0">
+          <span className="block text-lg font-serif font-semibold text-stone-900 dark:text-stone-100">Yıl Özeti</span>
+          <span className="block text-sm text-stone-500 dark:text-stone-400">Bir yılda okuduklarını paylaşılabilir bir karta dönüştür.</span>
+        </span>
+        <ChevronRight size={20} className="text-stone-400 shrink-0 group-hover:translate-x-1 transition-transform" />
+      </button>
+      {showRecap && <YearRecapModal onClose={() => setShowRecap(false)} />}
 
       <DataTools />
 

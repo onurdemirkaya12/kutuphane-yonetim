@@ -52,7 +52,7 @@ function playChime() {
 }
 
 export function FocusTimer() {
-  const { books, updateBook, logActivity, addReadingSession } = useAppContext();
+  const { books, updateBook, logActivity, logPages, addReadingSession } = useAppContext();
   
   const [isOpen, setIsOpen] = useState(false);
   const [mode, setMode] = useState<'timer' | 'manual'>('timer');
@@ -183,17 +183,23 @@ export function FocusTimer() {
     setSessionStartTime(null);
   };
 
-  const submitPages = () => {
-    const pages = parseInt(pagesRead, 10);
-    if (!isNaN(pages) && pages > 0 && selectedBookId) {
-      const book = books.find(b => b.id === selectedBookId);
-      if (book) {
-        updateBook(selectedBookId, {
-          readPages: (book.readPages || 0) + pages
-        });
-      }
-      logActivity('read', pages);
+  // Sayfayı güne ve (seçildiyse) kitabın ilerlemesine ekler. Kitap seçilmeden
+  // girilen sayfalar da günlük okumaya sayılır.
+  const savePages = (raw: string) => {
+    const pages = parseInt(raw, 10);
+    if (isNaN(pages) || pages <= 0) return;
+    const book = books.find(b => b.id === selectedBookId);
+    if (book) {
+      const current = book.readPages || 0;
+      const next = current + pages;
+      // İlerleme kitabın sayfa sayısını aşmasın
+      updateBook(book.id, { readPages: book.pageCount ? Math.max(current, Math.min(next, book.pageCount)) : next });
     }
+    logPages(pages, book?.id);
+  };
+
+  const submitPages = () => {
+    savePages(pagesRead);
     
     // Reset
     setShowCompletion(false);
@@ -204,8 +210,7 @@ export function FocusTimer() {
 
   const handleManualSubmit = () => {
     const mins = parseInt(manualMinutes, 10);
-    const pgs = parseInt(manualPages, 10);
-    
+
     if (isNaN(mins) || mins <= 0) return;
 
     const endTime = Date.now();
@@ -219,15 +224,7 @@ export function FocusTimer() {
       bookId: selectedBookId || undefined
     });
 
-    if (!isNaN(pgs) && pgs > 0 && selectedBookId) {
-      const book = books.find(b => b.id === selectedBookId);
-      if (book) {
-        updateBook(selectedBookId, {
-          readPages: (book.readPages || 0) + pgs
-        });
-      }
-      logActivity('read', pgs);
-    }
+    savePages(manualPages);
     
     // Reset
     setManualMinutes('30');

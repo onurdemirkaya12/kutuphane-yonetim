@@ -4,7 +4,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { auth } from '../lib/firebase';
 import {
   signInWithEmailAndPassword, createUserWithEmailAndPassword, sendEmailVerification, sendPasswordResetEmail,
-  setPersistence, browserLocalPersistence, browserSessionPersistence,
+  setPersistence, indexedDBLocalPersistence, browserLocalPersistence, browserSessionPersistence,
 } from 'firebase/auth';
 
 const REMEMBER_KEY = 'rememberMe';
@@ -45,7 +45,11 @@ export function Login() {
       // Beni hatırla: oturum bu cihazda kalıcı olarak saklanır (çıkış yapana kadar).
       // İşaretsizse yalnızca bu sekme/tarayıcı oturumu boyunca açık kalır.
       localStorage.setItem(REMEMBER_KEY, String(rememberMe));
-      await setPersistence(auth, rememberMe ? browserLocalPersistence : browserSessionPersistence);
+      // Kalıcı oturum IndexedDB'de tutulur: Firebase her sayfa açılışında oturumu zaten
+      // oraya taşır. localStorage'a yazılırsa ikinci sekme açılınca kayıt taşınıp
+      // silinir ve ilk sekme kendiliğinden çıkış yapar.
+      const permanent = typeof indexedDB !== 'undefined' ? indexedDBLocalPersistence : browserLocalPersistence;
+      await setPersistence(auth, rememberMe ? permanent : browserSessionPersistence);
       if (isLogin) {
         await signInWithEmailAndPassword(auth, email, password);
       } else {
