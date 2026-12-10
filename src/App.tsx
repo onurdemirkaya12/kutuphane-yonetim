@@ -9,11 +9,11 @@ import { Admin } from './views/Admin';
 import { Login } from './views/Login';
 import { FocusTimer } from './components/FocusTimer';
 import { AnimatePresence, motion } from 'motion/react';
-import { Loader2, MailWarning, LogOut, Send, Eye, Undo2 } from 'lucide-react';
+import { Loader2, MailWarning, LogOut, Send, Eye, Undo2, CloudOff } from 'lucide-react';
 import { sendEmailVerification } from 'firebase/auth';
 
 function AppContent() {
-  const { user, authLoading, logout, viewingUserId, setViewingUserId, targetEmail } = useAppContext();
+  const { user, authLoading, logout, syncProblem, viewingUserId, setViewingUserId, targetEmail } = useAppContext();
   const [currentView, setCurrentView] = React.useState<ViewType>('overview');
   const [resending, setResending] = React.useState(false);
   const [resendMessage, setResendMessage] = React.useState('');
@@ -90,6 +90,15 @@ function AppContent() {
       <Sidebar currentView={currentView} onChangeView={setCurrentView} />
       
       <main className="flex-1 overflow-y-auto relative bg-transparent pt-[env(safe-area-inset-top)] pb-[calc(4rem+env(safe-area-inset-bottom))] md:pb-0">
+        {syncProblem && (
+          <div role="alert" className="bg-red-600 text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+            <span className="flex items-center gap-2 text-sm font-medium min-w-0">
+              <CloudOff size={16} className="shrink-0" />
+              <span>Veriler güncellenemiyor; bu cihazda saklı kopyayı görüyorsun. Site başka bir sekmede de açıksa onu kapat, sonra yenile.</span>
+            </span>
+            <button onClick={() => window.location.reload()} className="px-3 py-1.5 bg-white/20 hover:bg-white/30 rounded-lg text-sm font-semibold transition-colors shrink-0">Yenile</button>
+          </div>
+        )}
         {/* Yönetici başka bir kullanıcının kütüphanesine bakarken her sayfada görünür */}
         {viewingUserId && (
           <div className="sticky top-0 z-30 bg-amber-500 text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-md">

@@ -4,6 +4,8 @@ import { motion, AnimatePresence } from 'motion/react';
 import { Plus, BookOpen, Clock, CheckCircle2, ChevronRight, MessageSquarePlus, X, Trash2, Edit3, Save, Search, Download, Wand2, Loader2, Heart, LayoutGrid, List, ArrowUpDown, BookmarkPlus, FolderPlus, Copy, Newspaper, Image as ImageIcon, ShoppingCart, Handshake, Layers, Undo2 } from 'lucide-react';
 import { useAppContext } from '../context/AppContext';
 import { AddBookModal } from '../components/AddBookModal';
+import { ReadDayPicker, ReadDay, readDayDate } from '../components/ReadDayPicker';
+import { parseFinishDate } from '../components/FinishDateInput';
 import { Book, isOwned } from '../types';
 import { normalizeTr, downloadBlob, toLocalDateStr } from '../lib/utils';
 
@@ -17,7 +19,7 @@ type LibraryTab = 'all' | 'wishlist' | 'loaned' | 'shelves';
 const daysSince = (ts?: number) => (ts ? Math.max(0, Math.floor((Date.now() - ts) / DAY_MS)) : 0);
 
 export function Library() {
-  const { books, shelves, addShelf, deleteShelf, toggleBookInShelf, updateBookStatus, updateBook, deleteBook, addNote, toggleFavoriteBook, mergeDuplicates } = useAppContext();
+  const { books, shelves, addShelf, deleteShelf, toggleBookInShelf, updateBookStatus, updateBook, logPages, deleteBook, addNote, toggleFavoriteBook, mergeDuplicates } = useAppContext();
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [isMerging, setIsMerging] = useState(false);
   const [activeTab, setActiveTab] = useState<LibraryTab>('all');
@@ -37,8 +39,10 @@ export function Library() {
   const [editCategory, setEditCategory] = useState('');
   const [editRating, setEditRating] = useState<number | ''>('');
   const [editEmotion, setEditEmotion] = useState('');
+  const [editEndDate, setEditEndDate] = useState(''); // YYYY-MM-DD
   const [editPageCount, setEditPageCount] = useState<number | ''>('');
   const [editReadPages, setEditReadPages] = useState<number | ''>('');
+  const [editReadDay, setEditReadDay] = useState<ReadDay>('today');
   const [editQuantity, setEditQuantity] = useState<number | ''>('');
   
   const [searchQuery, setSearchQuery] = useState('');
@@ -739,8 +743,22 @@ export function Library() {
                           if (selectedBook.status === 'completed') {
                             if (editRating !== '') updates.rating = Math.min(10, Math.max(1, Math.round(Number(editRating))));
                             updates.emotion = editEmotion.trim();
+                            if (editEndDate !== (selectedBook.endDate ? toLocalDateStr(selectedBook.endDate) : '')) {
+                              const endDate = parseFinishDate(editEndDate);
+                              if (editEndDate && endDate === null) {
+                                alert('Bitiş tarihi geçersiz ya da gelecekte.');
+                                return;
+                              }
+                              updates.endDate = endDate ?? undefined; // boş bırakılırsa tarih silinir
+                            }
                           }
                           
+                          // Okunan sayfa değiştiyse fark seçilen güne de yazılır
+                          const readDate = readDayDate(editReadDay);
+                          if (selectedBook.status === 'reading' && updates.readPages !== undefined && readDate) {
+                            logPages(updates.readPages - (selectedBook.readPages || 0), selectedBook.id, readDate);
+                          }
+
                           updateBook(selectedBook.id, updates);
                           setIsEditing(false);
                         } else {
@@ -752,9 +770,11 @@ export function Library() {
                           setEditCategory(selectedBook.category || '');
                           setEditPageCount(selectedBook.pageCount || '');
                           setEditReadPages(selectedBook.readPages || '');
+                          setEditReadDay('today');
                           setEditQuantity(selectedBook.quantity || 1);
                           setEditRating(selectedBook.rating || '');
                           setEditEmotion(selectedBook.emotion || '');
+                          setEditEndDate(selectedBook.endDate ? toLocalDateStr(selectedBook.endDate) : '');
                           setEditSeries(selectedBook.series || '');
                           setEditSeriesIndex(selectedBook.seriesIndex ?? '');
                           setIsEditing(true);
@@ -891,9 +911,30 @@ export function Library() {
                           </div>
                         )}
                       </div>
+                      {selectedBook.status === 'reading' && editReadPages !== '' && (
+                        <div className="mt-3">
+                          <ReadDayPicker
+                            pages={Math.max(0, Math.round(editReadPages)) - (selectedBook.readPages || 0)}
+                            value={editReadDay}
+                            onChange={setEditReadDay}
+                          />
+                        </div>
+                      )}
 
                       {selectedBook.status === 'completed' && (
-                        <div className="flex gap-4 mt-4">
+                        <div className="flex flex-wrap gap-4 mt-4">
+                          <div className="w-full">
+                            <label htmlFor="edit-end-date" className="block text-xs font-medium text-stone-400 dark:text-stone-500 uppercase tracking-wider mb-1">Bitiş Tarihi</label>
+                            <input
+                              id="edit-end-date"
+                              type="date"
+                              min="1900-01-01"
+                              max={toLocalDateStr()}
+                              value={editEndDate}
+                              onChange={e => setEditEndDate(e.target.value)}
+                              className="text-sm text-stone-600 dark:text-stone-300 dark:[color-scheme:dark] bg-transparent border-b border-stone-300 dark:border-stone-700 focus:outline-none focus:border-stone-500 pb-1"
+                            />
+                          </div>
                           <div className="flex-1">
                             <label className="block text-xs font-medium text-amber-600 dark:text-amber-500 uppercase tracking-wider mb-1">Puanınız (1-10)</label>
                             <input 

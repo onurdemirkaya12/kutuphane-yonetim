@@ -49,6 +49,8 @@ export interface UserProfile {
   avatarUrl?: string;
   yearlyGoal: number;
   joinDate: number;
+  dailyGoal: number; // Günlük okuma hedefi (sayfa ya da dakika)
+  dailyGoalType: 'pages' | 'minutes';
 }
 
 export interface Shelf {
@@ -75,10 +77,15 @@ export interface ReadingSession {
   bookId?: string;
 }
 
+/** Bir günün sayaçları: okunan sayfa (read), odak dakikası (focus), kitap başına sayfa (books) */
+export interface ActivityDay extends Partial<Record<ActivityLog['type'], number>> {
+  books?: Record<string, number>;
+}
+
 /** Firestore'da kullanıcı başına ay belgesi: activity/{uid}_{YYYY-MM} */
 export interface ActivityMonthDoc {
   userId: string;
   month: string; // YYYY-MM
-  days?: Record<string, Partial<Record<ActivityLog['type'], number>>>;
+  days?: Record<string, ActivityDay>;
   sessions?: ReadingSession[];
 }

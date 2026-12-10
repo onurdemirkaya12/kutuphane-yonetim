@@ -1,12 +1,13 @@
-import React, { createContext, useContext, useState, useEffect, useMemo, useCallback, ReactNode } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo, useCallback, useRef, ReactNode } from 'react';
 import {
   collection, onSnapshot, addDoc, doc, updateDoc, deleteDoc, query, where, setDoc, getDoc,
-  writeBatch, increment, arrayUnion, arrayRemove, deleteField,
+  writeBatch, increment, arrayUnion, arrayRemove, deleteField, type FirestoreError,
 } from 'firebase/firestore';
 import { User, onAuthStateChanged, signOut } from 'firebase/auth';
 import { db, auth } from '../lib/firebase';
 import { Book, Note, UserProfile, Shelf, ActivityLog, ReadingSession, ActivityMonthDoc, isOwned } from '../types';
 import { toLocalDateStr, normalizeTr } from '../lib/utils';
+import { DEFAULT_DAILY_GOAL } from '../lib/habits';
 
 export type Theme = 'light' | 'dark';
 
@@ -17,6 +18,8 @@ interface AppContextType {
   user: User | null;
   authLoading: boolean;
   logout: () => Promise<void>;
+  /** Veriler sunucudan okunamıyor; ekranda cihazdaki kopya var */
+  syncProblem: boolean;
   viewingUserId: string | null;
   setViewingUserId: (id: string | null) => void;
   /** Şu an görüntülenen kütüphanenin sahibi (kendi hesabın ya da yöneticinin baktığı kullanıcı) */
@@ -36,6 +39,11 @@ interface AppContextType {
   deleteShelf: (id: string) => void;
   toggleBookInShelf: (shelfId: string, bookId: string) => void;
   logActivity: (type: ActivityLog['type'], count?: number) => void;
+  /**
+   * Okunan sayfayı güne yazar. Eksi değer yanlış girişi düzeltir (o günkü kayıttan
+   * fazlası düşülmez). Gerçekten yazılan miktarı döndürür; geri almak için kullanılır.
+   */
+  logPages: (pages: number, bookId?: string, date?: string) => number;
   addReadingSession: (session: Omit<ReadingSession, 'id' | 'date'>) => void;
   theme: Theme;
   toggleTheme: () => void;
@@ -53,6 +61,13 @@ interface AppContextType {
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
+
+/** Okuma reddedilince yeniden bağlanma bekleme süreleri; sonuncudan sonra denenmez */
+const RETRY_DELAYS_MS = [1000, 2000, 4000, 8000, 15000, 30000, 30000, 30000];
+/** Bu kadar üst üste ret olunca kullanıcı uyarılır (yaklaşık 7 saniye) */
+const WARN_AFTER_FAILURES = 4;
+/** Bağlantı bu süre sorunsuz kalınca düzelmiş sayılır */
+const STABLE_MS = 3000;
 
 const cleanIsbn = (isbn?: string) => (isbn || '').replace(/[- ]/g, '');
 const monthOf = (date: string) => date.slice(0, 7); // YYYY-MM-DD → YYYY-MM
@@ -162,6 +177,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [shelves, setShelves] = useState<Shelf[]>([]);
   const [activityMonths, setActivityMonths] = useState<ActivityMonthDoc[]>([]);
 
+  const [syncProblem, setSyncProblem] = useState(false);
+  const [listenRound, setListenRound] = useState(0); // artınca dinleyiciler yeniden kurulur
+  const failedRounds = useRef(0);
+
   const targetUserId = user ? (viewingUserId || user.uid) : null;
 
   // Theme logic
@@ -191,7 +210,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   // Auth Listener
   useEffect(() => {
+    let wasSignedIn = false;
     const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
+      // Çıkış yapılan sekme yenilenir. Firestore'da sunucuyla tek bir sekme konuşur;
+      // oturumu kapanmış sekme bağlantıyı elinde tutarsa, oturumu açık olan diğer
+      // sekmelerin okuma istekleri de "izin yok" hatası alır.
+      if (!currentUser && wasSignedIn) {
+        window.location.reload();
+        return;
+      }
+      wasSignedIn = !!currentUser;
+
       // E-posta yeni doğrulandıysa oturum anahtarı hâlâ eski "doğrulanmamış"
       // bilgisini taşıyabilir; Firestore kuralları email_verified istediği için
       // veri dinleyicileri başlamadan önce anahtarı yenile.
@@ -250,7 +279,30 @@ export function AppProvider({ children }: { children: ReactNode }) {
       return;
     }
 
-    const onError = (what: string) => (e: unknown) => console.error(`${what} okunamadı:`, e);
+    // Reddedilen dinleyici bir daha veri almaz; site yenilenene kadar ekran eski kalırdı.
+    // Bu yüzden artan aralıklarla hepsi yeniden kurulur.
+    let roundFailed = false;
+    let retryTimer: number | undefined;
+    let stableTimer: number | undefined;
+
+    const onError = (what: string) => (e: FirestoreError) => {
+      console.error(`${what} okunamadı:`, e);
+      if (roundFailed || (e.code !== 'permission-denied' && e.code !== 'unauthenticated')) return;
+      roundFailed = true;
+      clearTimeout(stableTimer);
+      const failures = ++failedRounds.current;
+      if (failures >= WARN_AFTER_FAILURES) setSyncProblem(true);
+      const delay = RETRY_DELAYS_MS[failures - 1];
+      if (delay !== undefined) retryTimer = window.setTimeout(() => setListenRound(r => r + 1), delay);
+    };
+
+    const onServerData = () => {
+      if (roundFailed || stableTimer !== undefined) return;
+      stableTimer = window.setTimeout(() => {
+        failedRounds.current = 0;
+        setSyncProblem(false);
+      }, STABLE_MS);
+    };
 
     const unsubscribers = [
       onSnapshot(query(collection(db, 'books'), where('userId', '==', targetUserId)), (snapshot) => {
@@ -273,14 +325,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setActivityMonths(snapshot.docs.map(d => d.data() as ActivityMonthDoc));
       }, onError('Okuma geçmişi')),
 
-      onSnapshot(doc(db, 'users', targetUserId), (snapshot) => {
+      // includeMetadataChanges: verinin sunucudan mı cihazdan mı geldiği de bildirilir
+      onSnapshot(doc(db, 'users', targetUserId), { includeMetadataChanges: true }, (snapshot) => {
+        if (!snapshot.metadata.fromCache) onServerData();
         setProfileData((snapshot.data()?.profile as Partial<UserProfile>) || null);
         setTargetEmail((snapshot.data()?.email as string) || null);
       }, onError('Profil')),
     ];
 
-    return () => unsubscribers.forEach(u => u());
-  }, [user, targetUserId]);
+    return () => {
+      clearTimeout(retryTimer);
+      clearTimeout(stableTimer);
+      unsubscribers.forEach(u => u());
+    };
+  }, [user, targetUserId, listenRound]);
 
   const userProfile = useMemo<UserProfile>(() => {
     const created = user?.metadata.creationTime ? Date.parse(user.metadata.creationTime) : Date.now();
@@ -288,6 +346,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       name: profileData?.name || 'Kitap Kurdu',
       yearlyGoal: Number(profileData?.yearlyGoal) || 50,
       joinDate: Number(profileData?.joinDate) || created,
+      dailyGoal: Number(profileData?.dailyGoal) || DEFAULT_DAILY_GOAL,
+      dailyGoalType: profileData?.dailyGoalType === 'minutes' ? 'minutes' : 'pages',
       ...(profileData?.avatarUrl ? { avatarUrl: profileData.avatarUrl } : {}),
     };
   }, [profileData, user]);
@@ -500,6 +560,29 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   };
 
+  // İnternet yokken de çalışsın diye yazmanın bitmesi beklenmez: Firestore kaydı
+  // önce cihaza yazar, bağlantı gelince gönderir.
+  const logPages = (pages: number, bookId?: string, date: string = toLocalDateStr()): number => {
+    const ownerId = user?.uid;
+    // Yönetici başkasının kitabını düzenlerken kendi okuma geçmişine yazılmasın
+    if (!ownerId || targetUserId !== ownerId || !Number.isFinite(pages)) return 0;
+    const month = monthOf(date);
+    let delta = Math.round(pages);
+    if (delta < 0) {
+      const day = activityMonths.find(m => m.month === month)?.days?.[date];
+      const total = day?.read || 0;
+      const recorded = bookId ? Math.min(total, day?.books?.[bookId] || 0) : total;
+      delta = -Math.min(-delta, recorded);
+    }
+    if (!delta) return 0;
+    setDoc(doc(db, 'activity', activityDocId(ownerId, month)), {
+      userId: ownerId,
+      month,
+      days: { [date]: { read: increment(delta), ...(bookId ? { books: { [bookId]: increment(delta) } } : {}) } }
+    }, { merge: true }).catch(error => console.error("Okunan sayfa kaydedilemedi: ", error));
+    return delta;
+  };
+
   const addReadingSession = async (sessionData: Omit<ReadingSession, 'id' | 'date'>) => {
     const ownerId = user?.uid;
     if (!ownerId) return;
@@ -532,6 +615,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
           yearlyGoal: next.yearlyGoal,
           joinDate: next.joinDate,
           avatarUrl: next.avatarUrl ? next.avatarUrl : deleteField(),
+          ...(profileUpdates.dailyGoal !== undefined ? { dailyGoal: profileUpdates.dailyGoal } : {}),
+          ...(profileUpdates.dailyGoalType !== undefined ? { dailyGoalType: profileUpdates.dailyGoalType } : {}),
         }
       }, { merge: true });
     } catch (error) {
@@ -576,6 +661,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       user,
       authLoading,
       logout,
+      syncProblem,
       viewingUserId,
       setViewingUserId,
       targetUserId,
@@ -592,6 +678,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       deleteShelf,
       toggleBookInShelf,
       logActivity,
+      logPages,
       addReadingSession,
       theme,
       toggleTheme,

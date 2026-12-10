@@ -75,13 +75,16 @@ service cloud.firestore {
         && noteFieldsOk(data);
     }
 
-    // Profil: ad, yıllık hedef, katılma tarihi ve isteğe bağlı fotoğraf bağlantısı
+    // Profil: ad, yıllık hedef, günlük hedef, katılma tarihi ve isteğe bağlı fotoğraf bağlantısı
     function profileOk(data) {
       return !('profile' in data) || (
         data.profile is map
-        && data.profile.keys().hasOnly(['name', 'yearlyGoal', 'joinDate', 'avatarUrl'])
+        && data.profile.keys().hasOnly(['name', 'yearlyGoal', 'joinDate', 'avatarUrl', 'dailyGoal', 'dailyGoalType'])
         && (!('name' in data.profile) || (data.profile.name is string && data.profile.name.size() <= 100))
         && (!('yearlyGoal' in data.profile) || (data.profile.yearlyGoal is number && data.profile.yearlyGoal >= 1))
+        && (!('dailyGoal' in data.profile)
+            || (data.profile.dailyGoal is number && data.profile.dailyGoal >= 1 && data.profile.dailyGoal <= 1000))
+        && (!('dailyGoalType' in data.profile) || data.profile.dailyGoalType in ['pages', 'minutes'])
         && (!('joinDate' in data.profile) || data.profile.joinDate is number)
         && (!('avatarUrl' in data.profile) || (data.profile.avatarUrl is string && data.profile.avatarUrl.size() <= 2000))
       );
