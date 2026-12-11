@@ -52,7 +52,14 @@ interface AppContextType {
   addNote: (content: string, bookId?: string, pageNumber?: number, kind?: NoteKind) => void;
   toggleFavoriteBook: (id: string) => void;
   toggleFavoriteNote: (id: string) => void;
-  updateBookStatus: (id: string, status: Book['status']) => void;
+  /**
+   * Durumu değiştirir. Bitti'de endDate: sayı = o tarih, null = tarihsiz (daha önce okundu),
+   * verilmezse kayıtlı tarih korunur, o da yoksa bugün yazılır.
+   */
+  updateBookStatus: (id: string, status: Book['status'], opts?: { endDate?: number | null }) => void;
+  /** Kitapların durumunu topluca değiştirir; geri almak için önceki hallerini döndürür */
+  setBooksStatus: (ids: string[], status: Book['status']) => Promise<BookStatusSnapshot[]>;
+  restoreBookStatuses: (snapshots: BookStatusSnapshot[]) => Promise<void>;
   updateBook: (id: string, updates: Partial<Book>) => void;
   deleteBook: (id: string) => void;
   updateNote: (id: string, updates: NoteUpdate) => void;
@@ -63,6 +70,18 @@ interface AppContextType {
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
+
+export interface BookStatusSnapshot { id: string; status: Book['status']; endDate?: number }
+
+/** Firestore tek seferde en çok 500 yazma kabul eder */
+const BATCH_LIMIT = 400;
+async function inBatches<T>(items: T[], write: (batch: ReturnType<typeof writeBatch>, item: T) => void) {
+  for (let i = 0; i < items.length; i += BATCH_LIMIT) {
+    const batch = writeBatch(db);
+    items.slice(i, i + BATCH_LIMIT).forEach(item => write(batch, item));
+    await batch.commit();
+  }
+}
 
 /** Okuma reddedilince yeniden bağlanma bekleme süreleri; sonuncudan sonra denenmez */
 const RETRY_DELAYS_MS = [1000, 2000, 4000, 8000, 15000, 30000, 30000, 30000];
@@ -454,18 +473,38 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  const updateBookStatus = async (id: string, status: Book['status']) => {
+  const updateBookStatus = async (id: string, status: Book['status'], opts?: { endDate?: number | null }) => {
     try {
-      const updates: Partial<Book> = { status };
+      const updates: Record<string, unknown> = { status };
       if (status === 'reading') {
         updates.startDate = Date.now();
       } else if (status === 'completed') {
-        updates.endDate = Date.now();
+        // Eskiden her seferinde bugün yazılıyordu; durum yanlışlıkla değişip geri
+        // alınınca gerçek bitiş tarihi kayboluyordu.
+        if (opts?.endDate === null) updates.endDate = deleteField();
+        else if (opts?.endDate !== undefined) updates.endDate = opts.endDate;
+        else if (!books.find(b => b.id === id)?.endDate) updates.endDate = Date.now();
       }
       await updateDoc(doc(db, 'books', id), updates);
     } catch (error) {
       console.error("Kitap durumu güncellenirken hata oluştu: ", error);
     }
+  };
+
+  // Toplu işaretlemede tarih yazılmaz: "daha önce okudum" bu yılın hedefini etkilemez
+  const setBooksStatus = async (ids: string[], status: Book['status']): Promise<BookStatusSnapshot[]> => {
+    const snapshots: BookStatusSnapshot[] = books
+      .filter(b => ids.includes(b.id) && b.status !== status)
+      .map(b => ({ id: b.id, status: b.status, ...(b.endDate ? { endDate: b.endDate } : {}) }));
+    await inBatches(snapshots, (batch, s) => batch.update(doc(db, 'books', s.id), { status }));
+    return snapshots;
+  };
+
+  const restoreBookStatuses = async (snapshots: BookStatusSnapshot[]) => {
+    await inBatches(snapshots, (batch, s) => batch.update(doc(db, 'books', s.id), {
+      status: s.status,
+      endDate: s.endDate ?? deleteField(),
+    }));
   };
 
   /** undefined verilen alanlar kayıttan silinir (ör. ödünçten geri gelince loanedTo) */
@@ -711,6 +750,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       toggleFavoriteBook,
       toggleFavoriteNote,
       updateBookStatus,
+      setBooksStatus,
+      restoreBookStatuses,
       updateBook,
       deleteBook,
       updateNote,

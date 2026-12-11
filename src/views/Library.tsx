@@ -1,12 +1,14 @@
 import React, { useState, useMemo, useDeferredValue, useEffect, useCallback, useRef, memo } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'motion/react';
-import { Plus, BookOpen, Clock, CheckCircle2, ChevronRight, X, Trash2, Edit3, Save, Search, Download, Wand2, Loader2, Heart, LayoutGrid, List, ArrowUpDown, BookmarkPlus, FolderPlus, Copy, Newspaper, Image as ImageIcon, ShoppingCart, Handshake, Layers, Undo2 } from 'lucide-react';
+import { Plus, BookOpen, Clock, CheckCircle2, ChevronRight, X, Trash2, Edit3, Save, Search, Download, Wand2, Loader2, Heart, LayoutGrid, List, ArrowUpDown, BookmarkPlus, FolderPlus, Copy, Newspaper, Image as ImageIcon, ShoppingCart, Handshake, Layers, Undo2, History } from 'lucide-react';
 import { useAppContext } from '../context/AppContext';
 import { AddBookModal } from '../components/AddBookModal';
 import { ReadDayPicker, ReadDay, readDayDate } from '../components/ReadDayPicker';
 import { parseFinishDate } from '../components/FinishDateInput';
 import { BookNotes } from '../components/BookNotes';
+import { FinishWhenPrompt } from '../components/FinishWhenPrompt';
+import { ReadBeforeModal } from '../components/ReadBeforeModal';
 import { Book, isOwned } from '../types';
 import { normalizeTr, downloadBlob, toLocalDateStr } from '../lib/utils';
 
@@ -25,6 +27,8 @@ export function Library() {
   const [isMerging, setIsMerging] = useState(false);
   const [activeTab, setActiveTab] = useState<LibraryTab>('all');
   const [loanInput, setLoanInput] = useState<string | null>(null); // null = ödünç formu kapalı
+  const [askFinishFor, setAskFinishFor] = useState<string | null>(null); // "Ne zaman bitirdin?" sorulan kitap
+  const [isReadBeforeOpen, setIsReadBeforeOpen] = useState(false);
   const [editSeries, setEditSeries] = useState('');
   const [editSeriesIndex, setEditSeriesIndex] = useState<number | ''>('');
   const [newShelfName, setNewShelfName] = useState('');
@@ -70,6 +74,7 @@ export function Library() {
   const openBook = useCallback((book: Book) => {
     setIsEditing(false);
     setLoanInput(null);
+    setAskFinishFor(null);
     setSelectedBookId(book.id);
   }, []);
 
@@ -79,6 +84,7 @@ export function Library() {
 
   const closeBook = () => {
     setIsEditing(false);
+    setAskFinishFor(null);
     setSelectedBookId(null);
   };
 
@@ -348,6 +354,14 @@ export function Library() {
           >
             {isMerging ? <Loader2 size={20} className="animate-spin" /> : <Copy size={20} />}
             <span className="hidden sm:inline">Birleştir</span>
+          </button>
+          <button
+            onClick={() => setIsReadBeforeOpen(true)}
+            className="anti-gravity flex items-center gap-2 bg-sky-100 dark:bg-sky-900/30 text-sky-700 dark:text-sky-300 px-4 py-3 rounded-xl font-medium hover:bg-sky-200 dark:hover:bg-sky-900/50 transition-colors"
+            title="Daha önce okuduğun kitapları topluca işaretle"
+          >
+            <History size={20} />
+            <span className="hidden sm:inline">Daha Önce Okuduklarım</span>
           </button>
           <button
             onClick={() => setIsAddModalOpen(true)}
@@ -653,6 +667,7 @@ export function Library() {
       )}
 
       <AddBookModal isOpen={isAddModalOpen} onClose={() => setIsAddModalOpen(false)} />
+      {isReadBeforeOpen && <ReadBeforeModal onClose={() => setIsReadBeforeOpen(false)} />}
 
       {/* Book Detail Expanded Modal */}
       {document.body ? createPortal(
@@ -699,13 +714,34 @@ export function Library() {
                     <p className="text-xs font-medium text-stone-400 dark:text-stone-500 uppercase tracking-wider">Durum</p>
                     <select
                       value={selectedBook.status}
-                      onChange={(e) => updateBookStatus(selectedBook.id, e.target.value as Book['status'])}
+                      onChange={(e) => {
+                        const status = e.target.value as Book['status'];
+                        // Bitiş tarihi olmayan kitap bitti yapılırken ne zaman bittiği sorulur
+                        if (status === 'completed' && !selectedBook.endDate) {
+                          setAskFinishFor(selectedBook.id);
+                          return;
+                        }
+                        setAskFinishFor(null);
+                        updateBookStatus(selectedBook.id, status);
+                      }}
                       className="w-full bg-white dark:bg-[#151820] border border-stone-200 dark:border-white/10 text-stone-700 dark:text-stone-300 rounded-lg p-2 text-sm focus:outline-none focus:ring-2 focus:ring-stone-500"
                     >
                       <option value="want-to-read">Okunacak</option>
                       <option value="reading">Şu An Okunuyor</option>
                       <option value="completed">Tamamlandı</option>
                     </select>
+                    {askFinishFor === selectedBook.id && (
+                      <FinishWhenPrompt
+                        onChoose={endDate => {
+                          updateBookStatus(selectedBook.id, 'completed', { endDate });
+                          setAskFinishFor(null);
+                        }}
+                        onCancel={() => setAskFinishFor(null)}
+                      />
+                    )}
+                    {selectedBook.status === 'completed' && !selectedBook.endDate && askFinishFor !== selectedBook.id && (
+                      <p className="text-xs text-stone-500 dark:text-stone-400">Tarihsiz okundu: bu yılın hedefine girmez.</p>
+                    )}
                   </div>
                 </div>
 
