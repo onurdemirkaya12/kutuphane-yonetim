@@ -66,7 +66,8 @@ service cloud.firestore {
         && (!('isFavoriteQuote' in data) || data.isFavoriteQuote is bool)
         && (!('createdAt' in data) || data.createdAt is number)
         && (!('bookId' in data) || data.bookId is string)
-        && (!('pageNumber' in data) || data.pageNumber is number);
+        && (!('pageNumber' in data) || data.pageNumber is number)
+        && (!('kind' in data) || data.kind in ['quote', 'thought']);
     }
 
     function isNewNoteValid(data) {

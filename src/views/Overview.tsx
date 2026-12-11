@@ -1,11 +1,11 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { toLocalDateStr } from '../lib/utils';
 import { BookOpen, Star, CheckCircle2, TrendingUp, Quote, Clock, Activity, Target, Flame, Award, ChevronRight, X, Shuffle, Sparkles } from 'lucide-react';
 import { useAppContext } from '../context/AppContext';
 import { isOwned } from '../types';
 import { CurrentlyReadingCard, FinishSnapshot } from '../components/CurrentlyReadingCard';
 import { HabitCard } from '../components/HabitCard';
 import { addDays, formatDay, readingByDay, yearlyPaceText } from '../lib/habits';
+import { pickDailyQuote, quotePool } from '../lib/notes';
 import { useToday } from '../hooks/useToday';
 import { YearRecapModal } from '../components/YearRecapModal';
 import { featuredRecapYear, finishYear } from '../lib/yearRecap';
@@ -157,15 +157,10 @@ export function Overview() {
   // Basic Stats
   const favoriteNotes = notes.filter(n => n.isFavoriteQuote);
 
-  // Günün alıntısı: favori alıntılardan (yoksa tüm notlardan) her gün bir tane.
-  // Karıştır düğmesi aynı gün içinde sıradakine geçer.
+  // Günün alıntısı: Notlarım'dakiyle aynı. Karıştır düğmesi aynı gün içinde sıradakine geçer.
   const [quoteShift, setQuoteShift] = useState(0);
-  const quotePool = favoriteNotes.length > 0 ? favoriteNotes : notes.filter(n => (n.content || '').trim().length >= 20);
-  const dailyQuote = useMemo(() => {
-    if (quotePool.length === 0) return null;
-    const dayNumber = Math.floor(new Date(toLocalDateStr() + 'T00:00:00').getTime() / 86400000);
-    return quotePool[(dayNumber + quoteShift) % quotePool.length];
-  }, [quotePool, quoteShift]);
+  const quotePoolSize = useMemo(() => quotePool(notes).length, [notes]);
+  const dailyQuote = useMemo(() => pickDailyQuote(notes, quoteShift), [notes, quoteShift]);
   const dailyQuoteBook = dailyQuote ? books.find(b => b.id === dailyQuote.bookId) : null;
   const gridBooks = [...books.filter(b => b.status === 'completed')].sort((a, b) => (b.endDate || 0) - (a.endDate || 0));
 
@@ -488,13 +483,13 @@ export function Overview() {
               <div className="mb-6 p-5 rounded-2xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200/70 dark:border-amber-500/20">
                 <div className="flex items-center justify-between mb-3">
                   <span className="text-xs font-semibold uppercase tracking-wider text-amber-700 dark:text-amber-400">Günün Alıntısı</span>
-                  {quotePool.length > 1 && (
+                  {quotePoolSize > 1 && (
                     <button onClick={() => setQuoteShift(n => n + 1)} className="p-1.5 rounded-lg text-amber-700/70 dark:text-amber-400/70 hover:bg-amber-100 dark:hover:bg-amber-500/10 hover:text-amber-700" title="Başka bir alıntı göster">
                       <Shuffle size={14} />
                     </button>
                   )}
                 </div>
-                <p className="font-serif text-stone-800 dark:text-stone-100 text-base leading-relaxed">"{dailyQuote.content}"</p>
+                <p className="font-serif text-stone-800 dark:text-stone-100 text-base leading-relaxed whitespace-pre-wrap break-words line-clamp-[10]">“{dailyQuote.content}”</p>
                 {dailyQuoteBook && (
                   <p className="text-xs text-stone-500 dark:text-stone-400 mt-3 font-medium">
                     — {dailyQuoteBook.title}{dailyQuoteBook.author ? `, ${dailyQuoteBook.author}` : ''}{dailyQuote.pageNumber ? ` (s. ${dailyQuote.pageNumber})` : ''}
@@ -509,7 +504,7 @@ export function Overview() {
                   return (
                     <motion.div key={note.id} className="relative pl-6">
                       <div className="absolute left-0 top-0 bottom-0 w-1 bg-amber-500/20 rounded-full" />
-                      <p className="text-stone-700 dark:text-stone-300 text-sm italic leading-relaxed">"{note.content}"</p>
+                      <p className="text-stone-700 dark:text-stone-300 text-sm italic leading-relaxed line-clamp-6 break-words">“{note.content}”</p>
                       {book && <p className="text-xs text-stone-500 mt-2 font-medium">— {book.title}</p>}
                     </motion.div>
                   )

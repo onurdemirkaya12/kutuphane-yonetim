@@ -20,7 +20,9 @@ Kişisel kütüphane, okuma takibi ve not alma uygulaması. Tamamen ücretsiz al
 - **Ödünç takibi** — kime, ne zaman verdin; 30 günü geçenler kırmızı
 - **Seriler** — serideki kitaplar ve eksik ciltler
 - Özel raflar, durum (okunacak / okunuyor / okundu), puan, duygu etiketi
-- Notlar ve alıntılar, Genel Bakış'ta **günün alıntısı**
+- Notlar: **alıntı** ya da **düşünce**, sayfa numarası, kitaba göre gruplama, silmeyi geri alma; Genel Bakış'ta **günün alıntısı**
+- **Alıntıyı görsel olarak paylaş** — bir notu telefonda paylaşılabilir karta çevirir
+- Kitap sayfasında o kitabın tüm notları, sayfa sırasıyla
 - Odaklanma zamanlayıcısı, okuma ısı haritası, yıllık hedef
 - **Günlük hedef ve gün serisi** — günde kaç sayfa ya da dakika; 7 günde bir gün kaçırmak seriyi bozmaz
 - **Yıl özeti** — bir yılda okuduklarını gösteren, paylaşılabilir görsel kart (Profil; Aralık ve Ocak'ta Genel Bakış)

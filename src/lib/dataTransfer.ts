@@ -146,6 +146,7 @@ export async function restoreBackup(file: unknown, uid: string, opts: { includeP
     };
     if (typeof raw.bookId === 'string') note.bookId = raw.bookId;
     if (isFiniteNumber(raw.pageNumber)) note.pageNumber = raw.pageNumber;
+    if (raw.kind === 'quote' || raw.kind === 'thought') note.kind = raw.kind;
     writer.set(doc(db, 'notes', raw.id), note);
     result.notes++;
   }

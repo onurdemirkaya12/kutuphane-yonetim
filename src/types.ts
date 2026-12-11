@@ -30,13 +30,25 @@ export interface Book {
 /** Kitap sahip olunanlar arasında mı (istek listesinde değil mi) */
 export const isOwned = (book: Pick<Book, 'owned'>) => book.owned !== false;
 
+/** Alıntı: kitaptan aynen alınan söz. Düşünce: okurun kendi notu. Eski notlarda yok. */
+export type NoteKind = 'quote' | 'thought';
+
 export interface Note {
   id: string;
   content: string;
   isFavoriteQuote: boolean;
   createdAt: number;
-  bookId?: string; // Optional for backward compatibility, but required for new notes
+  bookId?: string; // Kitapsız notlarda yok
   pageNumber?: number;
+  kind?: NoteKind;
+}
+
+/** null verilen alan nottan silinir (ör. kitaptan ayırmak) */
+export interface NoteUpdate {
+  content?: string;
+  kind?: NoteKind;
+  bookId?: string | null;
+  pageNumber?: number | null;
 }
 
 export interface ReadingStat {

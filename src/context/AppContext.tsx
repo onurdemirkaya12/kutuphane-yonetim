@@ -5,7 +5,7 @@ import {
 } from 'firebase/firestore';
 import { User, onAuthStateChanged, signOut } from 'firebase/auth';
 import { db, auth } from '../lib/firebase';
-import { Book, Note, UserProfile, Shelf, ActivityLog, ReadingSession, ActivityMonthDoc, isOwned } from '../types';
+import { Book, Note, NoteKind, NoteUpdate, UserProfile, Shelf, ActivityLog, ReadingSession, ActivityMonthDoc, isOwned } from '../types';
 import { toLocalDateStr, normalizeTr } from '../lib/utils';
 import { DEFAULT_DAILY_GOAL } from '../lib/habits';
 
@@ -49,14 +49,16 @@ interface AppContextType {
   toggleTheme: () => void;
   findBook: (q: { isbn?: string; title?: string; author?: string }) => Book | null;
   addBook: (book: Omit<Book, 'id'>) => Promise<AddBookResult>;
-  addNote: (content: string, bookId?: string, pageNumber?: number) => void;
+  addNote: (content: string, bookId?: string, pageNumber?: number, kind?: NoteKind) => void;
   toggleFavoriteBook: (id: string) => void;
   toggleFavoriteNote: (id: string) => void;
   updateBookStatus: (id: string, status: Book['status']) => void;
   updateBook: (id: string, updates: Partial<Book>) => void;
   deleteBook: (id: string) => void;
-  updateNote: (id: string, content: string) => void;
+  updateNote: (id: string, updates: NoteUpdate) => void;
   deleteNote: (id: string) => void;
+  /** Silinen notu aynı kimlikle geri yazar (geri al) */
+  restoreNote: (note: Note) => void;
   mergeDuplicates: () => Promise<void>;
 }
 
@@ -411,7 +413,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  const addNote = async (content: string, bookId?: string, pageNumber?: number) => {
+  const addNote = async (content: string, bookId?: string, pageNumber?: number, kind?: NoteKind) => {
     try {
       if (!targetUserId) throw new Error('Oturum açılmamış!');
       const noteData: any = {
@@ -422,6 +424,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       };
       if (bookId) noteData.bookId = bookId;
       if (pageNumber !== undefined) noteData.pageNumber = pageNumber;
+      if (kind) noteData.kind = kind;
 
       await addDoc(collection(db, 'notes'), noteData);
     } catch (error) {
@@ -491,11 +494,27 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  const updateNote = async (id: string, content: string) => {
+  const updateNote = async (id: string, updates: NoteUpdate) => {
+    const payload: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(updates)) {
+      if (value === undefined) continue;
+      payload[key] = value === null ? deleteField() : value;
+    }
+    if (!Object.keys(payload).length) return;
     try {
-      await updateDoc(doc(db, 'notes', id), { content });
+      await updateDoc(doc(db, 'notes', id), payload);
     } catch (error) {
       console.error("Not güncellenirken hata oluştu: ", error);
+    }
+  };
+
+  const restoreNote = async (note: Note) => {
+    if (!targetUserId) return;
+    const { id, ...data } = note;
+    try {
+      await setDoc(doc(db, 'notes', id), { ...data, userId: targetUserId });
+    } catch (error) {
+      console.error("Not geri alınamadı: ", error);
     }
   };
 
@@ -642,6 +661,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
         await updateDoc(doc(db, 'books', primary.id), { quantity: totalQuantity });
         for (const dup of duplicates) {
+          // Kopyanın notları kalan kitaba taşınır; yoksa kitabı silinmiş görünürlerdi
+          await Promise.all(notes
+            .filter(n => n.bookId === dup.id)
+            .map(n => updateDoc(doc(db, 'notes', n.id), { bookId: primary.id })));
           await deleteDoc(doc(db, 'books', dup.id));
         }
       }
@@ -692,6 +715,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       deleteBook,
       updateNote,
       deleteNote,
+      restoreNote,
       mergeDuplicates
     }}>
       {children}

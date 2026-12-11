@@ -1,11 +1,12 @@
 import React, { useState, useMemo, useDeferredValue, useEffect, useCallback, useRef, memo } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'motion/react';
-import { Plus, BookOpen, Clock, CheckCircle2, ChevronRight, MessageSquarePlus, X, Trash2, Edit3, Save, Search, Download, Wand2, Loader2, Heart, LayoutGrid, List, ArrowUpDown, BookmarkPlus, FolderPlus, Copy, Newspaper, Image as ImageIcon, ShoppingCart, Handshake, Layers, Undo2 } from 'lucide-react';
+import { Plus, BookOpen, Clock, CheckCircle2, ChevronRight, X, Trash2, Edit3, Save, Search, Download, Wand2, Loader2, Heart, LayoutGrid, List, ArrowUpDown, BookmarkPlus, FolderPlus, Copy, Newspaper, Image as ImageIcon, ShoppingCart, Handshake, Layers, Undo2 } from 'lucide-react';
 import { useAppContext } from '../context/AppContext';
 import { AddBookModal } from '../components/AddBookModal';
 import { ReadDayPicker, ReadDay, readDayDate } from '../components/ReadDayPicker';
 import { parseFinishDate } from '../components/FinishDateInput';
+import { BookNotes } from '../components/BookNotes';
 import { Book, isOwned } from '../types';
 import { normalizeTr, downloadBlob, toLocalDateStr } from '../lib/utils';
 
@@ -19,7 +20,7 @@ type LibraryTab = 'all' | 'wishlist' | 'loaned' | 'shelves';
 const daysSince = (ts?: number) => (ts ? Math.max(0, Math.floor((Date.now() - ts) / DAY_MS)) : 0);
 
 export function Library() {
-  const { books, shelves, addShelf, deleteShelf, toggleBookInShelf, updateBookStatus, updateBook, logPages, deleteBook, addNote, toggleFavoriteBook, mergeDuplicates } = useAppContext();
+  const { books, notes, shelves, addShelf, deleteShelf, toggleBookInShelf, updateBookStatus, updateBook, logPages, deleteBook, toggleFavoriteBook, mergeDuplicates } = useAppContext();
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [isMerging, setIsMerging] = useState(false);
   const [activeTab, setActiveTab] = useState<LibraryTab>('all');
@@ -29,7 +30,7 @@ export function Library() {
   const [newShelfName, setNewShelfName] = useState('');
   const [isCreatingShelf, setIsCreatingShelf] = useState(false);
   const [selectedBookId, setSelectedBookId] = useState<string | null>(null);
-  const [noteContent, setNoteContent] = useState('');
+
   const [isEditing, setIsEditing] = useState(false);
   const [editTitle, setEditTitle] = useState('');
   const [editAuthor, setEditAuthor] = useState('');
@@ -68,7 +69,6 @@ export function Library() {
   // Kartlara sabit (değişmeyen) fonksiyonlar verilir ki memo'lu kartlar boşuna yeniden çizilmesin
   const openBook = useCallback((book: Book) => {
     setIsEditing(false);
-    setNoteContent('');
     setLoanInput(null);
     setSelectedBookId(book.id);
   }, []);
@@ -298,12 +298,6 @@ export function Library() {
     alert(`${booksWithoutCategory.length} kitaptan ${updatedCount} tanesinin kategorisi otomatik olarak bulundu ve güncellendi.`);
   };
 
-  const handleAddNote = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!noteContent.trim() || !selectedBook) return;
-    addNote(noteContent, selectedBook.id);
-    setNoteContent('');
-  };
 
   return (
     <div className="p-4 sm:p-8 max-w-7xl mx-auto min-h-full relative">
@@ -787,7 +781,11 @@ export function Library() {
                     </button>
                     <button 
                       onClick={() => {
-                        if (window.confirm("Bu kitabı kütüphaneden silmek istediğinize emin misiniz?")) {
+                        const noteCount = notes.filter(n => n.bookId === selectedBook.id).length;
+                        const noteWarning = noteCount
+                          ? `\n\nBu kitaba ait ${noteCount} not silinmez; Notlarım'da "Kitabı silinmiş notlar" altında kalır.`
+                          : '';
+                        if (window.confirm(`Bu kitabı kütüphaneden silmek istediğinize emin misiniz?${noteWarning}`)) {
                           deleteBook(selectedBook.id);
                           closeBook();
                         }
@@ -1208,23 +1206,7 @@ export function Library() {
                   )}
 
                   <div className="mt-auto">
-                    <p className="text-xs font-medium text-stone-400 dark:text-stone-500 uppercase tracking-wider mb-3">Hızlı Not Ekle</p>
-                    <form onSubmit={handleAddNote} className="flex gap-2">
-                      <input
-                        type="text"
-                        value={noteContent}
-                        onChange={(e) => setNoteContent(e.target.value)}
-                        placeholder="Bu kitap hakkında ne düşünüyorsun?..."
-                        className="flex-1 bg-stone-50 dark:bg-[#0B0C10] border border-stone-200 dark:border-white/10 text-stone-700 dark:text-stone-300 rounded-xl px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-stone-500"
-                      />
-                      <button 
-                        type="submit"
-                        disabled={!noteContent.trim()}
-                        className="bg-stone-900 dark:bg-white text-stone-50 dark:text-stone-900 px-4 rounded-xl hover:bg-stone-800 dark:hover:bg-stone-200 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-                      >
-                        <MessageSquarePlus size={20} />
-                      </button>
-                    </form>
+                    <BookNotes book={selectedBook} />
                   </div>
                 </div>
               </motion.div>
