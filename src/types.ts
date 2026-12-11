@@ -101,3 +101,20 @@ export interface ActivityMonthDoc {
   days?: Record<string, ActivityDay>;
   sessions?: ReadingSession[];
 }
+
+/** Meydan okuma türü: sayfa, biten kitap, okuma günü, okuma dakikası, kategoriden kitap, uzun kitap */
+export type ChallengeKind = 'pages' | 'books' | 'days' | 'minutes' | 'category' | 'longBook';
+
+/** Belli bir süre içinde ulaşılmak istenen hedef; ilerleme okuma kayıtlarından hesaplanır */
+export interface Challenge {
+  id: string;
+  kind: ChallengeKind;
+  target: number;
+  start: string; // YYYY-MM-DD (dahil)
+  end: string; // YYYY-MM-DD (dahil)
+  /** kind = category: kategori adı */
+  category?: string;
+  /** kind = longBook: kitabın en az sayfa sayısı */
+  minPages?: number;
+  createdAt: number;
+}

@@ -104,3 +104,43 @@ export function groupNotesByBook(notes: Note[], bookById: Map<string, Book>): No
 
 /** Uzun notlar kartta kısaltılır */
 export const isLongNote = (content: string) => content.length > 420 || content.split('\n').length > 8;
+
+// ---- Etiketler ----
+// Etiketler notun içine "#felsefe" gibi yazılır; ayrı bir alan tutulmaz, eski notlar ve yedekler etkilenmez.
+const TAG_BODY = '[\\p{L}\\p{N}_-]{1,40}';
+const TAG_RE = new RegExp(`(?:^|\\s)#(${TAG_BODY})`, 'gu');
+const TRAILING_TAGS_RE = new RegExp(`(?:(?:^|\\s+)#${TAG_BODY})+\\s*$`, 'u');
+
+export const tagKey = (tag: string) => tag.replace(/^#/, '').toLocaleLowerCase('tr');
+
+/** Notun etiketleri (küçük harfle, tekrarsız) */
+export function extractTags(content: string): string[] {
+  const out: string[] = [];
+  for (const m of content.matchAll(TAG_RE)) {
+    const t = tagKey(m[1]);
+    if (!out.includes(t)) out.push(t);
+  }
+  return out;
+}
+
+/** Sondaki etiket satırı kartta ayrıca gösterildiği için metinden çıkarılır (yalnızca etiketten oluşan not bozulmaz) */
+export function stripTrailingTags(content: string): string {
+  const body = content.replace(TRAILING_TAGS_RE, '').trimEnd();
+  return body || content;
+}
+
+/** Notun sonuna etiket ekler; zaten varsa olduğu gibi bırakır */
+export function appendTag(content: string, tag: string): string {
+  const key = tagKey(tag);
+  if (!key || extractTags(content).includes(key)) return content;
+  const trimmed = content.trimEnd();
+  if (!trimmed) return `#${key} `;
+  return `${trimmed}${TRAILING_TAGS_RE.test(trimmed) ? ' ' : '\n'}#${key} `;
+}
+
+/** Kullanılan etiketler, en çok kullanılandan */
+export function tagCounts(notes: Note[]): { tag: string; count: number }[] {
+  const counts = new Map<string, number>();
+  notes.forEach(n => extractTags(n.content).forEach(t => counts.set(t, (counts.get(t) || 0) + 1)));
+  return [...counts].map(([tag, count]) => ({ tag, count })).sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag, 'tr'));
+}

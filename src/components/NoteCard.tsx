@@ -3,7 +3,7 @@ import { BookOpen, Bookmark, Edit2, Lightbulb, Quote, Save, Share2, Star, Trash2
 import { useAppContext } from '../context/AppContext';
 import { Book, Note, NoteKind } from '../types';
 import { cn } from '../lib/utils';
-import { isLongNote, NOTE_KIND_LABEL } from '../lib/notes';
+import { extractTags, isLongNote, NOTE_KIND_LABEL, stripTrailingTags } from '../lib/notes';
 import { BookSelect, NoteKindToggle, parsePage } from './NoteParts';
 
 interface Props {
@@ -15,11 +15,14 @@ interface Props {
   compact?: boolean;
   onShare: (note: Note) => void;
   onDelete: (note: Note) => void;
+  /** Etikete tıklanınca (Notlarım'da o etikete göre süzer) */
+  onTagClick?: (tag: string) => void;
+  activeTag?: string;
 }
 
 const inputClass = 'w-full bg-stone-50 dark:bg-stone-800/50 border border-stone-200 dark:border-stone-700 rounded-xl px-3 py-2 text-sm text-stone-700 dark:text-stone-200 focus:ring-2 focus:ring-amber-500 outline-none';
 
-export function NoteCard({ note, book, showBook = true, compact = false, onShare, onDelete }: Props) {
+export function NoteCard({ note, book, showBook = true, compact = false, onShare, onDelete, onTagClick, activeTag }: Props) {
   const { books, updateNote, toggleFavoriteNote } = useAppContext();
   const [editing, setEditing] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -30,6 +33,8 @@ export function NoteCard({ note, book, showBook = true, compact = false, onShare
 
   const bookDeleted = !!note.bookId && !book;
   const long = isLongNote(note.content);
+  const body = stripTrailingTags(note.content);
+  const tags = extractTags(note.content);
   const pageInvalid = page.trim() !== '' && parsePage(page) === undefined;
 
   const startEdit = () => {
@@ -116,12 +121,28 @@ export function NoteCard({ note, book, showBook = true, compact = false, onShare
               compact && 'text-base',
               long && !expanded && 'line-clamp-8'
             )}>
-              {note.kind === 'quote' ? `“${note.content}”` : note.content}
+              {note.kind === 'quote' ? `“${body}”` : body}
             </p>
             {long && (
               <button onClick={() => setExpanded(v => !v)} className="mt-1 text-sm font-medium text-amber-600 dark:text-amber-400 hover:underline">
                 {expanded ? 'Daha az göster' : 'Devamını göster'}
               </button>
+            )}
+
+            {tags.length > 0 && (
+              <div className="mt-3 flex flex-wrap gap-1.5">
+                {tags.map(t => onTagClick ? (
+                  <button
+                    key={t}
+                    onClick={() => onTagClick(t)}
+                    aria-pressed={activeTag === t}
+                    title={activeTag === t ? 'Etiket süzgecini kaldır' : 'Bu etiketteki notları göster'}
+                    className={cn('px-2 py-0.5 rounded-full text-xs font-medium transition-colors', activeTag === t ? 'bg-violet-600 text-white' : 'bg-violet-50 dark:bg-violet-500/10 text-violet-700 dark:text-violet-300 hover:bg-violet-100 dark:hover:bg-violet-500/20')}
+                  >#{t}</button>
+                ) : (
+                  <span key={t} className="px-2 py-0.5 rounded-full text-xs font-medium bg-violet-50 dark:bg-violet-500/10 text-violet-700 dark:text-violet-300">#{t}</span>
+                ))}
+              </div>
             )}
 
             <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-medium text-stone-400 dark:text-stone-500">

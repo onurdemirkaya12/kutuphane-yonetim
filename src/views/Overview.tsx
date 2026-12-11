@@ -1,9 +1,11 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { BookOpen, Star, CheckCircle2, TrendingUp, Quote, Clock, Activity, Target, Flame, Award, ChevronRight, X, Shuffle, Sparkles } from 'lucide-react';
+import { BookOpen, Star, CheckCircle2, TrendingUp, Quote, Activity, Target, Flame, Award, ChevronRight, X, Shuffle, Sparkles } from 'lucide-react';
 import { useAppContext } from '../context/AppContext';
 import { isOwned } from '../types';
 import { CurrentlyReadingCard, FinishSnapshot } from '../components/CurrentlyReadingCard';
 import { HabitCard } from '../components/HabitCard';
+import { WeekSummaryCard } from '../components/WeekSummaryCard';
+import { ChallengesCard } from '../components/ChallengesCard';
 import { addDays, formatDay, readingByDay, yearlyPaceText } from '../lib/habits';
 import { pickDailyQuote, quotePool } from '../lib/notes';
 import { useToday } from '../hooks/useToday';
@@ -13,7 +15,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { BarChart, Bar, PieChart, Pie, Cell, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, ResponsiveContainer, Legend } from 'recharts';
 
 export function Overview() {
-  const { books, notes, theme, updateBook, updateBookStatus, logPages, activityLogs, readingSessions, userProfile, updateUserProfile } = useAppContext();
+  const { books, notes, theme, updateBook, updateBookStatus, logPages, activityLogs, userProfile, updateUserProfile } = useAppContext();
   const today = useToday();
 
   // --- 1. Dinamik İstatistikler ve Trend ---
@@ -164,22 +166,6 @@ export function Overview() {
   const dailyQuoteBook = dailyQuote ? books.find(b => b.id === dailyQuote.bookId) : null;
   const gridBooks = [...books.filter(b => b.status === 'completed')].sort((a, b) => (b.endDate || 0) - (a.endDate || 0));
 
-  // Weekly Focus Time
-  const weeklyFocusMinutes = useMemo(() => {
-    const validSessions = Array.isArray(readingSessions) ? readingSessions : [];
-    const today = new Date();
-    today.setHours(0,0,0,0);
-    const sevenDaysAgo = new Date(today);
-    sevenDaysAgo.setDate(today.getDate() - 6); // bugün dahil son 7 gün
-    
-    return validSessions
-      .filter(s => new Date(s.startTime) >= sevenDaysAgo)
-      .reduce((sum, s) => sum + (s.durationMinutes || 0), 0);
-  }, [readingSessions]);
-  
-  const weeklyFocusHours = Math.floor(weeklyFocusMinutes / 60);
-  const weeklyFocusRemainingMinutes = weeklyFocusMinutes % 60;
-
   const containerVariants = { hidden: { opacity: 0 }, show: { opacity: 1, transition: { staggerChildren: 0.1 } } };
   const itemVariants = { hidden: { opacity: 0, y: 20 }, show: { opacity: 1, y: 0, transition: { type: 'spring', stiffness: 300, damping: 24 } } };
 
@@ -296,20 +282,7 @@ export function Overview() {
             </motion.div>
           </motion.div>
 
-          {/* Haftalık Odaklanma Süresi */}
-          <motion.div className="glass-panel rounded-3xl p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div>
-              <h2 className="text-xl font-serif font-semibold text-stone-900 dark:text-stone-100 flex items-center gap-2 mb-1">
-                <Clock size={20} className="text-indigo-500" /> Haftalık Okuma Süresi
-              </h2>
-              <p className="text-stone-500 dark:text-stone-400 text-sm">Son 7 günde harcanan odaklanma süresi.</p>
-            </div>
-            <div className="text-left sm:text-right">
-              <span className="text-4xl font-bold text-stone-900 dark:text-stone-100">
-                {weeklyFocusHours > 0 && `${weeklyFocusHours}s `}{weeklyFocusRemainingMinutes}dk
-              </span>
-            </div>
-          </motion.div>
+          <WeekSummaryCard days={readingDays} books={books} today={today} />
 
           {/* Aylık Okuma Özeti */}
           <motion.div className="glass-panel rounded-3xl p-6 sm:p-8 relative overflow-hidden">
@@ -446,6 +419,8 @@ export function Overview() {
                 : `Hedefine ulaşmak için ${readingGoal - completedThisYear} kitap kaldı. ${yearlyPaceText(readingGoal - completedThisYear, today)}`}
             </p>
           </motion.div>
+
+          <ChallengesCard days={readingDays} today={today} />
 
           {/* Okuma DNA'sı */}
           <motion.div className="glass-panel rounded-3xl p-6 sm:p-8">

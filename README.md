@@ -27,6 +27,13 @@ Kişisel kütüphane, okuma takibi ve not alma uygulaması. Tamamen ücretsiz al
 - **Günlük hedef ve gün serisi** — günde kaç sayfa ya da dakika; 7 günde bir gün kaçırmak seriyi bozmaz
 - **Yıl özeti** — bir yılda okuduklarını gösteren, paylaşılabilir görsel kart (Profil; Aralık ve Ocak'ta Genel Bakış)
 - **Bitiş tahmini** — son iki haftadaki hızına göre kitabın ne zaman biteceği
+- **Bu hafta** — son 7 günde okunan sayfa, okuma günü, süre ve biten kitap; önceki haftayla farkı
+- **Okuma ritmi** — günlük ortalama, saatte sayfa, en verimli gün ve hangi saatlerde okuduğun (Profil)
+- **Meydan okumalar** — "Aralık'ta 500 sayfa oku" gibi kısa hedefler; ilerleme okuma kayıtlarından hesaplanır
+- **Rozetler** — seri, kategori, yazar, uzun kitap ve meydan okuma rozetleri; kilitlilerde ilerleme
+- **Okuma hatırlatması** — telefonun takvimine (Google Takvim ya da .ics) tekrarlanan "Okuma zamanı" etkinliği
+- Notlarda **#etiketler** ve etikete göre süzme
+- **Daha önce okuduklarım** — eski okumaları tarihsiz işaretleme; bu yılın hedefini etkilemez
 - **Yedek indir / yedekten yükle** (JSON) ve **Goodreads'ten içe aktarma** (Profil → Verilerim)
 - Telefona uygulama olarak kurulabilir (PWA); internet yokken de açılır, değişiklikler bağlantı gelince gönderilir
 

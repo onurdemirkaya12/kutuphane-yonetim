@@ -6,7 +6,7 @@ import { buildBackup, backupFileName, restoreBackup, importGoodreadsCsv } from '
 
 /** Profil sayfasındaki "Verilerim" bölümü: yedek indir, yedekten yükle, Goodreads'ten al */
 export function DataTools() {
-  const { user, targetUserId, userProfile, books, notes, shelves, activityMonths, findBook } = useAppContext();
+  const { user, targetUserId, userProfile, books, notes, shelves, activityMonths, challenges, findBook } = useAppContext();
   const [busy, setBusy] = useState<null | 'restore' | 'goodreads'>(null);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [toReadAsWishlist, setToReadAsWishlist] = useState(true);
@@ -16,7 +16,7 @@ export function DataTools() {
   const isOwnAccount = !!user && targetUserId === user.uid;
 
   const handleBackup = () => {
-    const backup = buildBackup({ profile: userProfile, books, notes, shelves, activityMonths });
+    const backup = buildBackup({ profile: userProfile, books, notes, shelves, activityMonths, challenges });
     const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
     downloadBlob(blob, backupFileName());
     setMessage({ ok: true, text: `Yedek indirildi: ${books.length} kitap, ${notes.length} not, ${shelves.length} raf.` });

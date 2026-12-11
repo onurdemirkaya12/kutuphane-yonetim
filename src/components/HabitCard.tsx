@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from 'react';
-import { Check, Flame, Settings, Target } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { AlarmClock, Check, Flame, Settings, Target } from 'lucide-react';
 import { useAppContext } from '../context/AppContext';
 import { cn } from '../lib/utils';
+import { loadReminder, REMINDER_CHANGED, reminderDue } from '../lib/reminder';
 import { addDays, computeStreak, DailyGoalType, DayReading, formatDay, MAX_DAILY_GOAL } from '../lib/habits';
 
 const UNIT: Record<DailyGoalType, string> = { pages: 'sayfa', minutes: 'dakika' };
@@ -20,6 +21,22 @@ export function HabitCard({ days, today }: { days: Map<string, DayReading>; toda
   const [error, setError] = useState('');
 
   const streak = useMemo(() => computeStreak(days, today), [days, today]);
+
+  // Profil'de kurulan okuma saati geçtiyse ve bugün okunmadıysa küçük hatırlatma (yalnızca bu cihazda)
+  const [reminder, setReminder] = useState(() => loadReminder());
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const reload = () => setReminder(loadReminder());
+    const tick = window.setInterval(() => setNow(new Date()), 60000);
+    window.addEventListener(REMINDER_CHANGED, reload);
+    window.addEventListener('storage', reload);
+    return () => {
+      clearInterval(tick);
+      window.removeEventListener(REMINDER_CHANGED, reload);
+      window.removeEventListener('storage', reload);
+    };
+  }, []);
+  const showReminder = !viewingUserId && !streak.readToday && reminderDue(reminder, now);
   const todayReading = days.get(today) || { pages: 0, minutes: 0 };
   const done = todayReading[goalType];
   const percent = Math.min(100, Math.round((done / goal) * 100));
@@ -124,6 +141,11 @@ export function HabitCard({ days, today }: { days: Map<string, DayReading>; toda
             <p className="text-sm text-stone-500 dark:text-stone-400 mt-3">
               {goalText}{otherDone > 0 && ` Bugün ${done > 0 ? 'ayrıca ' : ''}${otherDone} ${UNIT[otherType]} okudun.`}
             </p>
+            {showReminder && (
+              <p role="status" className="mt-3 flex items-center gap-2 px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-500/10 text-sm text-amber-800 dark:text-amber-300">
+                <AlarmClock size={16} className="shrink-0" /> Okuma saatin geldi ({reminder?.time}). Birkaç sayfa bile seriyi sürdürür.
+              </p>
+            )}
             {goalType === 'minutes' && !viewingUserId && done < goal && (
               <p className="text-xs text-stone-400 dark:text-stone-500 mt-1">Süreyi sağ alttaki turuncu zamanlayıcı düğmesiyle kaydedebilirsin.</p>
             )}

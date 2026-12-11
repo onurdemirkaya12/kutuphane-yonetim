@@ -5,7 +5,7 @@ import {
 } from 'firebase/firestore';
 import { User, onAuthStateChanged, signOut } from 'firebase/auth';
 import { db, auth } from '../lib/firebase';
-import { Book, Note, NoteKind, NoteUpdate, UserProfile, Shelf, ActivityLog, ReadingSession, ActivityMonthDoc, isOwned } from '../types';
+import { Book, Note, NoteKind, NoteUpdate, UserProfile, Shelf, ActivityLog, ReadingSession, ActivityMonthDoc, Challenge, isOwned } from '../types';
 import { toLocalDateStr, normalizeTr } from '../lib/utils';
 import { DEFAULT_DAILY_GOAL } from '../lib/habits';
 
@@ -30,6 +30,9 @@ interface AppContextType {
   notes: Note[];
   userProfile: UserProfile;
   shelves: Shelf[];
+  challenges: Challenge[];
+  addChallenge: (challenge: Omit<Challenge, 'id' | 'createdAt'>) => Promise<void>;
+  deleteChallenge: (id: string) => Promise<void>;
   activityLogs: ActivityLog[];
   readingSessions: ReadingSession[];
   /** Ham ay belgeleri (yedekleme için) */
@@ -196,6 +199,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [profileData, setProfileData] = useState<Partial<UserProfile> | null>(null);
   const [targetEmail, setTargetEmail] = useState<string | null>(null);
   const [shelves, setShelves] = useState<Shelf[]>([]);
+  const [challenges, setChallenges] = useState<Challenge[]>([]);
   const [activityMonths, setActivityMonths] = useState<ActivityMonthDoc[]>([]);
 
   const [syncProblem, setSyncProblem] = useState(false);
@@ -294,6 +298,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setBooks([]);
       setNotes([]);
       setShelves([]);
+      setChallenges([]);
       setActivityMonths([]);
       setProfileData(null);
       setTargetEmail(null);
@@ -341,6 +346,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
         data.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
         setShelves(data);
       }, onError('Raflar')),
+
+      onSnapshot(query(collection(db, 'challenges'), where('userId', '==', targetUserId)), (snapshot) => {
+        const data = snapshot.docs.map(d => ({ id: d.id, ...d.data() })) as Challenge[];
+        data.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+        setChallenges(data);
+      }, onError('Meydan okumalar')),
 
       onSnapshot(query(collection(db, 'activity'), where('userId', '==', targetUserId)), (snapshot) => {
         setActivityMonths(snapshot.docs.map(d => d.data() as ActivityMonthDoc));
@@ -580,6 +591,26 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   };
 
+  // Hata çağırana iletilir: form ekranda kalıp kullanıcıya söyleyebilsin
+  const addChallenge = async (challenge: Omit<Challenge, 'id' | 'createdAt'>) => {
+    if (!targetUserId) return;
+    const data: Record<string, unknown> = {
+      userId: targetUserId,
+      kind: challenge.kind,
+      target: challenge.target,
+      start: challenge.start,
+      end: challenge.end,
+      createdAt: Date.now(),
+    };
+    if (challenge.kind === 'category' && challenge.category) data.category = challenge.category.trim().slice(0, 100);
+    if (challenge.kind === 'longBook' && challenge.minPages) data.minPages = challenge.minPages;
+    await addDoc(collection(db, 'challenges'), data);
+  };
+
+  const deleteChallenge = async (id: string) => {
+    await deleteDoc(doc(db, 'challenges', id));
+  };
+
   const deleteShelf = async (id: string) => {
     try {
       await deleteDoc(doc(db, 'shelves', id));
@@ -732,6 +763,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       notes,
       userProfile,
       shelves,
+      challenges,
+      addChallenge,
+      deleteChallenge,
       activityLogs,
       readingSessions,
       activityMonths,

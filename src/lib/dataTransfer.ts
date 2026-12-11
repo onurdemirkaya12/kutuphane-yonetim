@@ -3,7 +3,7 @@
 
 import { collection, doc, writeBatch, type DocumentReference } from 'firebase/firestore';
 import { db } from './firebase';
-import { Book, Note, Shelf, UserProfile, ActivityMonthDoc } from '../types';
+import { Book, Note, Shelf, UserProfile, ActivityMonthDoc, Challenge } from '../types';
 import { toLocalDateStr } from './utils';
 import { MAX_DAILY_GOAL } from './habits';
 
@@ -23,6 +23,8 @@ export interface BackupFile {
   notes: Note[];
   shelves: Shelf[];
   activity: Omit<ActivityMonthDoc, 'userId'>[];
+  /** Eski yedeklerde yoktur */
+  challenges?: Challenge[];
 }
 
 /** userId gibi hesaba bağlı alanları çıkarır; yedek başka bir hesaba da yüklenebilir */
@@ -37,6 +39,7 @@ export function buildBackup(data: {
   notes: Note[];
   shelves: Shelf[];
   activityMonths: ActivityMonthDoc[];
+  challenges: Challenge[];
 }): BackupFile {
   return {
     app: BACKUP_APP,
@@ -47,6 +50,7 @@ export function buildBackup(data: {
     notes: data.notes.map(withoutUserId),
     shelves: data.shelves.map(withoutUserId),
     activity: data.activityMonths.map(m => withoutUserId(m)),
+    challenges: data.challenges.map(withoutUserId),
   };
 }
 
@@ -172,6 +176,24 @@ export async function restoreBackup(file: unknown, uid: string, opts: { includeP
       ...(Array.isArray(raw.sessions) ? { sessions: raw.sessions } : {}),
     });
     result.months++;
+  }
+
+  const DAY = /^\d{4}-\d{2}-\d{2}$/;
+  const KINDS = ['pages', 'books', 'days', 'minutes', 'category', 'longBook'];
+  const isCount = (v: unknown) => Number.isInteger(v) && (v as number) >= 1 && (v as number) <= 100000;
+  for (const raw of data.challenges || []) {
+    if (typeof raw?.id !== 'string' || !KINDS.includes(raw.kind) || !isCount(raw.target)) continue;
+    if (typeof raw.start !== 'string' || !DAY.test(raw.start) || typeof raw.end !== 'string' || !DAY.test(raw.end)) continue;
+    writer.set(doc(db, 'challenges', raw.id), {
+      userId: uid,
+      kind: raw.kind,
+      target: raw.target,
+      start: raw.start,
+      end: raw.end,
+      createdAt: isFiniteNumber(raw.createdAt) ? raw.createdAt : Date.now(),
+      ...(typeof raw.category === 'string' ? { category: raw.category.slice(0, 100) } : {}),
+      ...(isCount(raw.minPages) ? { minPages: raw.minPages } : {}),
+    });
   }
 
   if (opts.includeProfile && data.profile && opts.currentEmail) {

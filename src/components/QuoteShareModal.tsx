@@ -4,7 +4,7 @@ import { Download, Loader2, Share2, X } from 'lucide-react';
 import { Book, Note } from '../types';
 import { cn, downloadBlob } from '../lib/utils';
 import { drawQuote, QUOTE_HEIGHT, QUOTE_WIDTH } from '../lib/quoteImage';
-import { looksLikeQuote } from '../lib/notes';
+import { looksLikeQuote, stripTrailingTags } from '../lib/notes';
 
 interface QuoteImage { file: File; url: string; truncated: boolean }
 
@@ -18,7 +18,7 @@ export function QuoteShareModal({ note, book, onClose }: { note: Note; book?: Bo
     let cancelled = false;
     let url = '';
     drawQuote({
-      text: note.content,
+      text: stripTrailingTags(note.content),
       isQuote: looksLikeQuote(note),
       title: book?.title,
       author: book?.author,

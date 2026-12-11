@@ -1,12 +1,12 @@
 import React, { useState, useMemo } from 'react';
 import { motion } from 'motion/react';
-import { PenLine, Star, Send, Search, Download, Shuffle, Check } from 'lucide-react';
+import { PenLine, Star, Send, Search, Download, Shuffle, Check, Hash, X } from 'lucide-react';
 import { useAppContext } from '../context/AppContext';
 import { Book, Note, NoteKind } from '../types';
 import { normalizeTr, downloadBlob, toLocalDateStr, cn } from '../lib/utils';
 import {
   DELETED_BOOK, NO_BOOK, NOTE_KIND_LABEL, NoteSort, groupNotesByBook, lastNoteKind,
-  noteBookKey, pickDailyQuote, quotePool, rememberNoteKind, sortNotes,
+  noteBookKey, pickDailyQuote, quotePool, rememberNoteKind, sortNotes, appendTag, extractTags, tagCounts,
 } from '../lib/notes';
 import { BookSelect, NoteKindToggle, parsePage } from '../components/NoteParts';
 import { NoteCard } from '../components/NoteCard';
@@ -34,6 +34,8 @@ export function Notes() {
   const [filterBookId, setFilterBookId] = useState('all');
   const [kindFilter, setKindFilter] = useState<KindFilter>('all');
   const [filterFavorites, setFilterFavorites] = useState(false);
+  const [tagFilter, setTagFilter] = useState('');
+  const [showAllTags, setShowAllTags] = useState(false);
   const [sort, setSort] = useState<NoteSort>('newest');
 
   const [quoteShift, setQuoteShift] = useState(0);
@@ -58,9 +60,15 @@ export function Notes() {
         normalizeTr(book?.author).includes(query);
       const matchesBook = filterBookId === 'all' || noteBookKey(note, bookById) === filterBookId;
       const matchesKind = kindFilter === 'all' || note.kind === kindFilter;
-      return matchesSearch && matchesBook && matchesKind && (!filterFavorites || note.isFavoriteQuote);
+      const matchesTag = !tagFilter || extractTags(note.content).includes(tagFilter);
+      return matchesSearch && matchesBook && matchesKind && matchesTag && (!filterFavorites || note.isFavoriteQuote);
     });
-  }, [notes, bookById, searchQuery, filterBookId, kindFilter, filterFavorites]);
+  }, [notes, bookById, searchQuery, filterBookId, kindFilter, filterFavorites, tagFilter]);
+
+  const allTags = useMemo(() => tagCounts(notes), [notes]);
+  const TAG_LIMIT = 12;
+  const visibleTags = showAllTags ? allTags : allTags.slice(0, TAG_LIMIT);
+  const toggleTag = (tag: string) => setTagFilter(t => (t === tag ? '' : tag));
 
   // Kitap filtresinde yalnızca notu olan kitaplar; kitapsız ve kitabı silinmiş notlar varsa onlar da
   const filterOptions = useMemo(() => {
@@ -80,8 +88,8 @@ export function Notes() {
     [sort, filteredNotes]
   );
 
-  const filtersActive = !!searchQuery.trim() || filterBookId !== 'all' || kindFilter !== 'all' || filterFavorites;
-  const clearFilters = () => { setSearchQuery(''); setFilterBookId('all'); setKindFilter('all'); setFilterFavorites(false); };
+  const filtersActive = !!searchQuery.trim() || filterBookId !== 'all' || kindFilter !== 'all' || filterFavorites || !!tagFilter;
+  const clearFilters = () => { setSearchQuery(''); setFilterBookId('all'); setKindFilter('all'); setFilterFavorites(false); setTagFilter(''); };
 
   const exportNotes = () => {
     const list = groups ? groups.flatMap(g => g.notes) : flatNotes;
@@ -120,6 +128,8 @@ export function Notes() {
       showBook={showBook}
       onShare={setSharing}
       onDelete={remove}
+      onTagClick={toggleTag}
+      activeTag={tagFilter}
     />
     </React.Fragment>
   );
@@ -210,6 +220,29 @@ export function Notes() {
               rows={4}
               className={cn(fieldClass, 'resize-y min-h-24')}
             />
+            <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-stone-500 dark:text-stone-400">
+              <Hash size={13} className="shrink-0" />
+              {allTags.length === 0 ? (
+                <span>Etiket eklemek için notun sonuna #felsefe gibi yazabilirsin.</span>
+              ) : (
+                <>
+                  <span>Etiket ekle:</span>
+                  {allTags.slice(0, 8).map(({ tag }) => {
+                    const used = extractTags(noteContent).includes(tag);
+                    return (
+                      <button
+                        type="button"
+                        key={tag}
+                        disabled={used}
+                        onClick={() => setNoteContent(c => appendTag(c, tag))}
+                        className="px-2 py-0.5 rounded-full bg-violet-50 dark:bg-violet-500/10 text-violet-700 dark:text-violet-300 hover:bg-violet-100 dark:hover:bg-violet-500/20 disabled:opacity-40"
+                      >#{tag}</button>
+                    );
+                  })}
+                  <span className="text-stone-400">ya da #yeni yaz</span>
+                </>
+              )}
+            </div>
           </div>
           <div className="flex items-center justify-end gap-3">
             {justSaved && (
@@ -291,6 +324,34 @@ export function Notes() {
             {filtersActive ? `${filteredNotes.length} / ${notes.length} not` : `${notes.length} not`}
           </span>
         </div>
+
+        {allTags.length > 0 && (
+          <div role="group" aria-label="Etiketler" className="flex flex-wrap items-center gap-1.5">
+            <Hash size={14} className="text-stone-400 shrink-0" />
+            {visibleTags.map(({ tag, count }) => (
+              <button
+                key={tag}
+                onClick={() => toggleTag(tag)}
+                aria-pressed={tagFilter === tag}
+                className={cn(
+                  'flex items-center gap-1 px-2.5 py-1 rounded-full text-sm font-medium transition-colors',
+                  tagFilter === tag ? 'bg-violet-600 text-white' : 'bg-violet-50 dark:bg-violet-500/10 text-violet-700 dark:text-violet-300 hover:bg-violet-100 dark:hover:bg-violet-500/20'
+                )}
+              >
+                #{tag} <span className={cn('text-xs', tagFilter === tag ? 'text-violet-200' : 'text-violet-400')}>{count}</span>
+                {tagFilter === tag && <X size={13} aria-hidden />}
+              </button>
+            ))}
+            {allTags.length > TAG_LIMIT && (
+              <button onClick={() => setShowAllTags(v => !v)} className="px-2 py-1 text-sm text-stone-500 hover:text-stone-800 dark:hover:text-stone-200">
+                {showAllTags ? 'Daha az' : `+${allTags.length - TAG_LIMIT} etiket`}
+              </button>
+            )}
+            {tagFilter && !visibleTags.some(t => t.tag === tagFilter) && (
+              <button onClick={() => setTagFilter('')} className="flex items-center gap-1 px-2.5 py-1 rounded-full text-sm font-medium bg-violet-600 text-white">#{tagFilter} <X size={13} aria-hidden /></button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Notlar */}

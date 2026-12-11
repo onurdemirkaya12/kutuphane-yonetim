@@ -1,13 +1,20 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { User, Award, BookOpen, Target, Settings, CheckCircle2, ChevronRight, Bookmark, Pencil, Camera, Calendar, LogOut, X, Moon, Sun, Sunrise, Coffee, Clock, Sparkles } from 'lucide-react';
 import { useAppContext } from '../context/AppContext';
 import { motion } from 'motion/react';
 import { toLocalDateStr } from '../lib/utils';
 import { DataTools } from '../components/DataTools';
 import { YearRecapModal } from '../components/YearRecapModal';
+import { ReadingRhythmCard } from '../components/ReadingRhythmCard';
+import { ReminderCard } from '../components/ReminderCard';
+import { useToday } from '../hooks/useToday';
+import { computeStreak, readingByDay } from '../lib/habits';
+import { completedChallengeCount } from '../lib/challenges';
+import { computeBadges } from '../lib/badges';
 
 export function Profile() {
-  const { userProfile, updateUserProfile, books, activityLogs, readingSessions, user, logout } = useAppContext();
+  const { userProfile, updateUserProfile, books, notes, challenges, activityLogs, readingSessions, user, logout } = useAppContext();
+  const today = useToday();
   const [isEditingGoal, setIsEditingGoal] = useState(false);
   const [tempGoal, setTempGoal] = useState(userProfile.yearlyGoal.toString());
   
@@ -79,41 +86,13 @@ export function Profile() {
     else character = { name: "Akşam Okuru", desc: "Günün yorgunluğunu kitapla atıyorsun.", icon: Coffee, color: "text-orange-500 dark:text-orange-400" };
   }
 
-  // Rozetler (Gamification)
-  const badges = [
-    {
-      id: 'first_book',
-      name: 'İlk Adım',
-      description: 'İlk kitabını bitirdin.',
-      icon: BookOpen,
-      unlocked: totalCompletedCount >= 1,
-      color: 'bg-emerald-500'
-    },
-    {
-      id: 'five_books',
-      name: 'Okuma Kurdu',
-      description: '5 kitap bitirdin.',
-      icon: Award,
-      unlocked: totalCompletedCount >= 5,
-      color: 'bg-blue-500'
-    },
-    {
-      id: 'goal_achiever',
-      name: 'Hedef Avcısı',
-      description: 'Yıllık okuma hedefine ulaştın!',
-      icon: Target,
-      unlocked: completedThisYear >= yearlyGoal,
-      color: 'bg-amber-500'
-    },
-    {
-      id: 'page_turner',
-      name: 'Sayfa Canavarı',
-      description: 'Toplam 1000 sayfa okudun.',
-      icon: Bookmark,
-      unlocked: totalPagesRead >= 1000,
-      color: 'bg-purple-500'
-    }
-  ];
+  // Rozetler: hepsi mevcut kayıtlardan hesaplanır
+  const readingDays = useMemo(() => readingByDay(activityLogs), [activityLogs]);
+  const longestStreak = useMemo(() => computeStreak(readingDays, today).longest, [readingDays, today]);
+  const challengesDone = useMemo(() => completedChallengeCount(challenges, readingDays, books), [challenges, readingDays, books]);
+  const badges = useMemo(() => computeBadges({
+    books, totalPagesRead, completedThisYear, yearlyGoal, longestStreak, noteCount: notes.length, challengesDone,
+  }), [books, totalPagesRead, completedThisYear, yearlyGoal, longestStreak, notes.length, challengesDone]);
 
   const handleSaveGoal = () => {
     const goal = parseInt(tempGoal, 10);
@@ -351,6 +330,11 @@ export function Profile() {
                   </div>
                   <h3 className="text-sm font-bold text-stone-800 dark:text-stone-200 mb-1">{badge.name}</h3>
                   <p className="text-xs text-stone-500 dark:text-stone-400 leading-tight">{badge.description}</p>
+                  {!badge.unlocked && badge.target > 1 && (
+                    <p className="mt-2 text-[11px] font-medium text-stone-500 dark:text-stone-400">
+                      {badge.current.toLocaleString('tr-TR')} / {badge.target.toLocaleString('tr-TR')}
+                    </p>
+                  )}
                   
                   {badge.unlocked && (
                     <div className="absolute top-2 right-2 text-emerald-500">
@@ -398,6 +382,10 @@ export function Profile() {
           </div>
         </div>
       </motion.div>
+
+      <ReadingRhythmCard days={readingDays} sessions={validSessions} today={today} />
+
+      <ReminderCard />
 
       {/* Isı Haritası (Heatmap) */}
       <motion.div 

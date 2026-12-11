@@ -5,11 +5,11 @@ import {
   collection, deleteDoc, doc, getDoc, getDocs, getCountFromServer, query, where, writeBatch,
 } from 'firebase/firestore';
 import { db } from './firebase';
-import { Book, Note, Shelf, UserProfile, ActivityMonthDoc } from '../types';
+import { Book, Note, Shelf, UserProfile, ActivityMonthDoc, Challenge } from '../types';
 import { DEFAULT_DAILY_GOAL } from './habits';
 import { buildBackup, BackupFile } from './dataTransfer';
 
-const USER_COLLECTIONS = ['books', 'notes', 'shelves', 'activity'] as const;
+const USER_COLLECTIONS = ['books', 'notes', 'shelves', 'activity', 'challenges'] as const;
 
 const byUser = (name: string, uid: string) => query(collection(db, name), where('userId', '==', uid));
 
@@ -24,11 +24,12 @@ export async function fetchUserCounts(uid: string): Promise<{ books: number; not
 
 /** Bir kullanıcının tüm verisini yedek dosyası biçiminde toplar */
 export async function fetchUserBackup(uid: string): Promise<BackupFile> {
-  const [books, notes, shelves, activity, userSnap] = await Promise.all([
+  const [books, notes, shelves, activity, challenges, userSnap] = await Promise.all([
     getDocs(byUser('books', uid)),
     getDocs(byUser('notes', uid)),
     getDocs(byUser('shelves', uid)),
     getDocs(byUser('activity', uid)),
+    getDocs(byUser('challenges', uid)),
     getDoc(doc(db, 'users', uid)),
   ]);
   const p = (userSnap.data()?.profile || {}) as Partial<UserProfile>;
@@ -45,6 +46,7 @@ export async function fetchUserBackup(uid: string): Promise<BackupFile> {
     notes: notes.docs.map(d => ({ id: d.id, ...d.data() }) as Note),
     shelves: shelves.docs.map(d => ({ id: d.id, ...d.data() }) as Shelf),
     activityMonths: activity.docs.map(d => d.data() as ActivityMonthDoc),
+    challenges: challenges.docs.map(d => ({ id: d.id, ...d.data() }) as Challenge),
   });
 }
 

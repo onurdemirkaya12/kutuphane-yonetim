@@ -165,6 +165,26 @@ service cloud.firestore {
       allow delete: if canAccess(resource.data.userId);
     }
 
+    // ---- Meydan okumalar (challenges/{challengeId}) ----
+    function challengeOk(data) {
+      return data.userId is string
+        && data.kind in ['pages', 'books', 'days', 'minutes', 'category', 'longBook']
+        && data.target is int && data.target >= 1 && data.target <= 100000
+        && data.start is string && data.start.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.end is string && data.end.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.createdAt is number
+        && (!('category' in data) || (data.category is string && data.category.size() <= 100))
+        && (!('minPages' in data) || (data.minPages is int && data.minPages >= 1 && data.minPages <= 100000))
+        && data.keys().hasOnly(['userId', 'kind', 'target', 'start', 'end', 'createdAt', 'category', 'minPages']);
+    }
+
+    match /challenges/{challengeId} {
+      allow read: if canAccess(resource.data.userId);
+      allow create: if canAccess(request.resource.data.userId) && challengeOk(request.resource.data);
+      allow update: if canAccess(resource.data.userId) && userIdUnchanged() && challengeOk(request.resource.data);
+      allow delete: if canAccess(resource.data.userId);
+    }
+
     // ---- Okuma geçmişi (activity/{uid}_{YYYY-MM}) ----
     // Kullanıcı başına her ay için tek belge: günlük sayaçlar (days) ve odak
     // zamanlayıcısı oturumları (sessions). Belge adı sahibini ve ayı içerir.
